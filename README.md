@@ -1,0 +1,43 @@
+# Coinwatch
+
+Watchlist crypto công khai để bạn bè xem, chỉ tài khoản chủ sở hữu mới có quyền thêm/xóa coin. Giá và biến động 24 giờ lấy từ Binance Spot, làm mới mỗi 30 giây. Giao diện có chế độ sáng/tối và lưu lựa chọn trên trình duyệt.
+
+## Chạy giao diện mẫu
+
+```powershell
+corepack pnpm install
+corepack pnpm dev
+```
+
+Khi chưa cấu hình Supabase, trang chạy ở chế độ xem mẫu với danh sách seed. Chế độ này không lưu thay đổi và không bật thao tác quản lý.
+
+## Bật watchlist chia sẻ có quyền chủ sở hữu
+
+1. Tạo project Supabase miễn phí và một user chủ sở hữu trong **Authentication → Users**. Tắt public sign-up nếu chỉ bạn được phép có tài khoản.
+2. Trong **SQL Editor**, chạy file `supabase/migrations/20261220000000_create_watchlist.sql`.
+3. Lấy UUID của user trong Authentication → Users, rồi chạy SQL sau với UUID của bạn:
+
+   ```sql
+   update public.watchlist_settings
+   set owner_id = 'UUID-TAI-KHOAN-CUA-BAN'
+   where id = 1;
+   ```
+
+4. Sao chép Project URL và anon/public key trong **Project Settings → API** vào file `.env`:
+
+   ```dotenv
+   VITE_SUPABASE_URL=https://your-project.supabase.co
+   VITE_SUPABASE_ANON_KEY=your-public-anon-key
+   ```
+
+5. Khởi động lại ứng dụng. Người xem không cần đăng nhập; chủ sở hữu đăng nhập bằng tài khoản đã tạo để thêm/xóa coin. Row Level Security trong migration chặn ghi dữ liệu ở database đối với tất cả user khác.
+
+Không đưa `service_role` key vào `.env` frontend hoặc mã nguồn. Chỉ cấu hình URL và anon/public key.
+
+## Deploy miễn phí
+
+Đưa mã nguồn lên GitHub, sau đó tạo project Cloudflare Pages kết nối repository. Chọn lệnh build `corepack pnpm build`, thư mục output `dist`, và khai báo hai biến `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY` trong cài đặt build. Sau deploy, mọi người có thể xem watchlist bằng link Pages; thao tác ghi vẫn được bảo vệ bởi RLS.
+
+## Danh sách seed và nguồn giá
+
+Watchlist khởi tạo gồm 50 coin có vốn hóa lớn nhất trong các tài sản có cặp USDT Spot đang giao dịch trên Binance, dựa trên snapshot CoinPaprika và trạng thái cặp Spot Binance ngày 20/12/2026. Hạng vốn hóa là snapshot ban đầu; giá, biên độ và khối lượng được lấy trực tiếp từ Binance.
