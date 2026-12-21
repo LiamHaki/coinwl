@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   calculateKijun,
   countKijunSignals,
+  getKijunYesMarkets,
   isBullishKijunCross,
   KIJUN_PERIOD,
 } from './kijun.js';
@@ -68,4 +69,19 @@ test('counts only confirmed signals belonging to the active watchlist', () => {
   };
 
   assert.equal(countKijunSignals(markets, signals), 1);
+});
+
+test('selects only markets with a confirmed YES signal for KJ today', () => {
+  const markets = [
+    { provider: 'binance-spot', instrument: 'BTCUSDT' },
+    { provider: 'binance-spot', instrument: 'ETHUSDT' },
+    { provider: 'hyperliquid', instrument: 'SOL-USD' },
+  ];
+  const signals = {
+    'binance-spot:BTCUSDT': { status: 'yes' },
+    'binance-spot:ETHUSDT': { status: 'no' },
+    'hyperliquid:SOL-USD': { status: 'unavailable' },
+  };
+
+  assert.deepEqual(getKijunYesMarkets(markets, signals), [markets[0]]);
 });

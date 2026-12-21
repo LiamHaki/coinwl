@@ -10,6 +10,12 @@ export function countKijunSignals(markets, signals) {
   )).length;
 }
 
+export function getKijunYesMarkets(markets, signals) {
+  return markets.filter((market) => (
+    signals[getKijunSignalKey(market)]?.status === 'yes'
+  ));
+}
+
 export function calculateKijun(candles) {
   if (candles.length < KIJUN_PERIOD) return null;
 

@@ -31,6 +31,7 @@ import { fetchMarketUniverse } from './marketUniverse';
 import { fetchMarketPrices } from './marketPrices';
 import {
   countKijunSignals,
+  getKijunYesMarkets,
   getKijunSignalKey,
 } from './kijun';
 import './styles.css';
@@ -40,6 +41,7 @@ const REFRESH_INTERVAL = 30_000;
 const KIJUN_REFRESH_INTERVAL = 15 * 60_000;
 const CATALOG_REFRESH_INTERVAL = 6 * 60 * 60_000;
 const TABLE_PAGE_SIZE = 100;
+const DEFAULT_WATCHLIST_NAME = 'Danh sách mặc định';
 const KIJUN_SIGNAL_DESCRIPTION = 'Tác vụ trên máy bạn cập nhật snapshot nến 1D hằng ngày sau 07:05 giờ Việt Nam. YES khi low < Kijun, close > Kijun và close > open trên nến 1D đã đóng.';
 const CUSTOM_MARKETS = [
   { symbol: 'NMR', name: 'Numeraire', instrument: 'NMRUSDT', exchange: 'Binance Perpetual', provider: 'binance-futures' },
@@ -51,6 +53,11 @@ const CUSTOM_MARKETS = [
   { symbol: 'XTEN', name: 'XTEN', instrument: 'XTEN-USD', exchange: 'Hyperliquid Perpetual', provider: 'hyperliquid' },
   { symbol: 'USELESS', name: 'Useless', instrument: 'USELESSUSDT', exchange: 'Binance Perpetual', provider: 'binance-futures' },
 ];
+
+function isDefaultWatchlist(list) {
+  return list.name.trim().toLocaleLowerCase('vi-VN')
+    === DEFAULT_WATCHLIST_NAME.toLocaleLowerCase('vi-VN');
+}
 
 async function fetchKijunSnapshot(markets) {
   const { data: runs, error: runError } = await supabase
@@ -253,6 +260,10 @@ function App() {
   const [kijunSignals, setKijunSignals] = useState({});
   const [kijunSnapshotAt, setKijunSnapshotAt] = useState(null);
   const [kijunSnapshotError, setKijunSnapshotError] = useState(false);
+  const [marketKijunSignals, setMarketKijunSignals] = useState({});
+  const [marketKijunSnapshotAt, setMarketKijunSnapshotAt] = useState(null);
+  const [marketKijunSnapshotError, setMarketKijunSnapshotError] = useState(false);
+  const [isLoadingMarketKijunSignals, setIsLoadingMarketKijunSignals] = useState(false);
   const [customLastUpdated, setCustomLastUpdated] = useState(null);
   const [customPriceError, setCustomPriceError] = useState(false);
   const [isRefreshingCustom, setIsRefreshingCustom] = useState(false);
@@ -360,9 +371,10 @@ function App() {
     setDataError('');
     setWatchlists(nextWatchlists);
     const spotLists = nextWatchlists.filter((list) => list.market_type === 'binance-spot');
+    const navigableSpotLists = spotLists.filter((list) => !isDefaultWatchlist(list));
     const multiExchangeLists = nextWatchlists.filter((list) => list.market_type === 'multi-exchange');
     setActiveMarketWatchlistId((current) => (
-      spotLists.some((list) => list.id === current) ? current : spotLists[0]?.id || ''
+      spotLists.some((list) => list.id === current) ? current : navigableSpotLists[0]?.id || ''
     ));
     setActiveMultiWatchlistId((current) => (
       multiExchangeLists.some((list) => list.id === current) ? current : multiExchangeLists[0]?.id || ''
@@ -426,14 +438,26 @@ function App() {
   }, [loadWatchlist]);
 
   const marketWatchlists = watchlists.filter((list) => list.market_type === 'binance-spot');
+  const navigableMarketWatchlists = marketWatchlists.filter((list) => !isDefaultWatchlist(list));
   const multiExchangeWatchlists = watchlists.filter((list) => list.market_type === 'multi-exchange');
   const navWatchlists = [
-    ...marketWatchlists,
+    ...navigableMarketWatchlists,
     ...multiExchangeWatchlists,
   ];
+  const globalKijunMarkets = useMemo(() => {
+    const marketsByKey = new Map();
+    for (const market of [
+      ...marketUniverse,
+      ...watchlists.flatMap((list) => list.coins),
+    ]) {
+      const key = getKijunSignalKey(market);
+      if (!marketsByKey.has(key)) marketsByKey.set(key, market);
+    }
+    return [...marketsByKey.values()];
+  }, [marketUniverse, watchlists]);
   const isMarketNavActive = activeTab === 'catalog';
   const activeWatchlist = activeTab === 'market'
-    ? marketWatchlists.find((list) => list.id === activeMarketWatchlistId) || marketWatchlists[0] || null
+    ? marketWatchlists.find((list) => list.id === activeMarketWatchlistId) || navigableMarketWatchlists[0] || null
     : activeTab === 'watchlist'
       ? multiExchangeWatchlists.find((list) => list.id === activeMultiWatchlistId) || multiExchangeWatchlists[0] || null
       : null;
@@ -447,8 +471,19 @@ function App() {
     : CUSTOM_MARKETS;
   const coins = activeTab === 'catalog'
     ? marketUniverse
-    : activeWatchlist?.coins || (supabase ? [] : fallbackCoins);
-  const isMarketView = activeTab === 'market' || activeTab === 'catalog';
+    : activeTab === 'kijun-today'
+      ? getKijunYesMarkets(globalKijunMarkets, marketKijunSignals)
+      : activeWatchlist?.coins || (supabase ? [] : fallbackCoins);
+  const isGlobalKijunView = activeTab === 'catalog' || activeTab === 'kijun-today';
+  const isUniverseView = isGlobalKijunView;
+  const isMarketView = activeTab === 'market' || isUniverseView;
+  const activeKijunSignals = isGlobalKijunView ? marketKijunSignals : kijunSignals;
+  const activeKijunSnapshotAt = isGlobalKijunView ? marketKijunSnapshotAt : kijunSnapshotAt;
+  const activeKijunSnapshotError = isGlobalKijunView ? marketKijunSnapshotError : kijunSnapshotError;
+  const globalKijunMarketsKey = globalKijunMarkets
+    .map((market) => `${getKijunSignalKey(market)}:${market.symbol}`)
+    .sort()
+    .join('|');
   const kijunMarketsKey = coins
     .map((market) => `${getKijunSignalKey(market)}:${market.symbol}`)
     .sort()
@@ -501,6 +536,7 @@ function App() {
   }, [activeTab, refreshCustomPrices]);
 
   useEffect(() => {
+    if (isGlobalKijunView) return undefined;
     if (!coins.length) {
       setKijunSignals({});
       setKijunSnapshotAt(null);
@@ -556,7 +592,69 @@ function App() {
       requestId += 1;
       window.clearInterval(intervalId);
     };
-  }, [kijunMarketsKey]);
+  }, [activeTab, isGlobalKijunView, kijunMarketsKey]);
+
+  useEffect(() => {
+    if (!globalKijunMarkets.length) {
+      setMarketKijunSignals({});
+      setMarketKijunSnapshotAt(null);
+      setMarketKijunSnapshotError(false);
+      setIsLoadingMarketKijunSignals(false);
+      return undefined;
+    }
+
+    let active = true;
+    let requestId = 0;
+    const refresh = async () => {
+      const currentRequestId = ++requestId;
+      setIsLoadingMarketKijunSignals(true);
+      if (!supabase) {
+        setMarketKijunSignals(Object.fromEntries(
+          globalKijunMarkets.map((market) => [getKijunSignalKey(market), {
+            status: 'unavailable',
+            reason: 'Cần cấu hình Supabase để đọc snapshot Kijun.',
+          }]),
+        ));
+        setMarketKijunSnapshotAt(null);
+        setMarketKijunSnapshotError(true);
+        setIsLoadingMarketKijunSignals(false);
+        return;
+      }
+
+      try {
+        const snapshot = await fetchKijunSnapshot(globalKijunMarkets);
+        if (active && currentRequestId === requestId) {
+          setMarketKijunSignals(snapshot.signals);
+          setMarketKijunSnapshotAt(snapshot.candleCloseAt);
+          setMarketKijunSnapshotError(false);
+        }
+      } catch (error) {
+        console.error('Unable to load the full-market Kijun snapshot:', error);
+        if (active && currentRequestId === requestId) {
+          setMarketKijunSignals(Object.fromEntries(
+            globalKijunMarkets.map((market) => [getKijunSignalKey(market), {
+              status: 'unavailable',
+              reason: 'Không tải được snapshot Kijun từ Supabase.',
+            }]),
+          ));
+          setMarketKijunSnapshotAt(null);
+          setMarketKijunSnapshotError(true);
+        }
+      } finally {
+        if (active && currentRequestId === requestId) {
+          setIsLoadingMarketKijunSignals(false);
+        }
+      }
+    };
+
+    refresh();
+    const intervalId = window.setInterval(refresh, KIJUN_REFRESH_INTERVAL);
+    return () => {
+      active = false;
+      requestId += 1;
+      window.clearInterval(intervalId);
+    };
+  }, [globalKijunMarketsKey]);
 
   useEffect(() => {
     if (modal !== 'add') {
@@ -607,7 +705,7 @@ function App() {
         || coin.name.toLowerCase().includes(normalizedSearch)
         || coin.symbol.toLowerCase().includes(normalizedSearch))
       .sort((left, right) => {
-        if (activeTab === 'catalog') {
+        if (activeTab === 'catalog' || activeTab === 'kijun-today') {
           const providerPriority = (left.provider === 'binance-spot' ? 0 : 1)
             - (right.provider === 'binance-spot' ? 0 : 1);
           if (providerPriority) return providerPriority;
@@ -653,14 +751,16 @@ function App() {
     [coins, customPrices],
   );
   const activeCoinCount = coins.length;
-  const kijunSignalCount = countKijunSignals(coins, kijunSignals);
+  const kijunSignalCount = countKijunSignals(coins, activeKijunSignals);
   const kijunUnavailableCount = coins.filter(
-    (market) => kijunSignals[getKijunSignalKey(market)]?.status === 'unavailable',
+    (market) => activeKijunSignals[getKijunSignalKey(market)]?.status === 'unavailable',
   ).length;
-  const isLoadingKijunSignals = coins.length > 0 && coins.some((market) => {
-    const status = kijunSignals[getKijunSignalKey(market)]?.status;
-    return !status || status === 'loading';
-  });
+  const isLoadingKijunSignals = isGlobalKijunView
+    ? isLoadingMarketKijunSignals
+    : coins.length > 0 && coins.some((market) => {
+      const status = kijunSignals[getKijunSignalKey(market)]?.status;
+      return !status || status === 'loading';
+    });
   const activeGainers = activeTab === 'watchlist' ? customGainers : gainers;
   const activeLosers = activeTab === 'watchlist' ? customLosers : losers;
   const activeLastUpdated = activeTab === 'watchlist' ? customLastUpdated : lastUpdated;
@@ -938,7 +1038,22 @@ function App() {
           >
             Thị trường
           </button>
-          {navWatchlists.length ? navWatchlists.map((list) => {
+          <button
+            className={`nav-link ${activeTab === 'kijun-today' ? 'nav-link-active' : ''}`}
+            type="button"
+            aria-pressed={activeTab === 'kijun-today'}
+            onClick={() => {
+              setActiveNavTarget('kijun-today');
+              setActiveTab('kijun-today');
+              setSortBy('volume');
+              setSortDirection('desc');
+              setPage(0);
+              setSearch('');
+            }}
+          >
+            KJ today
+          </button>
+          {navWatchlists.map((list) => {
             const isActive = activeNavTarget === list.id
               || (!activeNavTarget && activeWatchlist?.id === list.id);
             return (
@@ -961,7 +1076,8 @@ function App() {
                 {list.name}
               </button>
             );
-          }) : (
+          })}
+          {!navWatchlists.length && !supabase && (
             <button
               className={`nav-link ${activeNavTarget !== 'market' && activeTab === 'watchlist' ? 'nav-link-active' : ''}`}
               type="button"
@@ -1013,15 +1129,21 @@ function App() {
               ? 'Theo dõi các thị trường bạn quan tâm trên nhiều sàn giao dịch.'
               : activeTab === 'catalog'
                 ? 'Khám phá toàn bộ Binance Spot USDT và các hợp đồng Perpetual độc quyền trên Hyperliquid.'
-                : 'Theo dõi danh sách Binance Spot cá nhân của bạn.'}</p>
+                : activeTab === 'kijun-today'
+                  ? 'Các coin có tín hiệu Kijun YES trong snapshot mới nhất.'
+                  : 'Theo dõi danh sách Binance Spot cá nhân của bạn.'}</p>
             <div className="hero-meta">
               <span><span className="status-dot" /> {activeTab === 'watchlist'
                 ? 'Đa sàn'
-                : activeTab === 'catalog' ? 'Binance Spot + Hyperliquid' : 'Binance Spot'}</span>
+                : activeTab === 'catalog' || activeTab === 'kijun-today'
+                  ? 'Binance Spot + Hyperliquid'
+                  : 'Binance Spot'}</span>
               <span className="meta-separator">/</span>
               <span>{activeTab === 'watchlist'
                 ? 'Giá theo đồng định giá của từng thị trường'
-                : activeTab === 'catalog' ? 'Định giá theo USDT / USD' : 'Định giá theo USDT'}</span>
+                : activeTab === 'catalog' || activeTab === 'kijun-today'
+                  ? 'Định giá theo USDT / USD'
+                  : 'Định giá theo USDT'}</span>
               <span className="meta-separator">/</span>
               <span className="update-meta"><Clock3 size={13} /> Tự cập nhật 30 giây</span>
             </div>
@@ -1033,7 +1155,7 @@ function App() {
                 <span>{copied ? 'Đã sao chép' : 'Chia sẻ watchlist'}</span>
               </button>
             )}
-            {isOwner && activeTab !== 'catalog' && (
+            {isOwner && activeTab !== 'catalog' && activeTab !== 'kijun-today' && (
               <button className="button button-primary" type="button" onClick={() => openWatchlistModal('create')}>
                 <Plus size={17} /><span>Tạo watchlist</span>
               </button>
@@ -1057,7 +1179,7 @@ function App() {
             <CircleHelp size={17} /><span>{dataError}</span>
           </div>
         )}
-        {activeTab === 'catalog' && catalogError && (
+        {(activeTab === 'catalog' || activeTab === 'kijun-today') && catalogError && (
           <div className="notice notice-warning">
             <CircleHelp size={17} /><span>{catalogError}</span>
             <button type="button" className="notice-action" onClick={refreshMarketCatalog} disabled={isLoadingCatalog}>
@@ -1065,6 +1187,17 @@ function App() {
             </button>
           </div>
         )}
+        {activeTab === 'kijun-today'
+          && !isLoadingCatalog
+          && !isLoadingMarketKijunSignals
+          && (marketKijunSnapshotError || !marketKijunSnapshotAt) && (
+            <div className="notice notice-warning">
+              <CircleHelp size={17} />
+              <span>{marketKijunSnapshotError
+                ? 'Chưa đọc được snapshot Kijun. Kiểm tra migration Supabase và chạy scanner.'
+                : 'Chưa có snapshot Kijun. Danh sách sẽ có coin sau lần quét hằng ngày tiếp theo.'}</span>
+            </div>
+          )}
         {isMarketView && priceError && (
           <div className="notice notice-warning">
             <CircleHelp size={17} /><span>{priceError}</span>
@@ -1085,7 +1218,9 @@ function App() {
             <div className="stat-value">{activeCoinCount.toString().padStart(2, '0')}<span className="stat-unit"> coins</span></div>
             <div className="stat-foot"><span className="stat-foot-dot" /> {activeTab === 'watchlist'
               ? 'Danh sách đa sàn'
-              : activeTab === 'catalog' ? 'Danh mục thị trường' : 'Danh sách cá nhân'}</div>
+              : activeTab === 'catalog' ? 'Danh mục thị trường' : activeTab === 'kijun-today'
+                ? 'Tín hiệu Kijun hôm nay'
+                : 'Danh sách cá nhân'}</div>
           </article>
           <article className="stat-card">
             <div className="stat-top"><span className="stat-label">ĐANG TĂNG</span><span className="stat-icon stat-icon-green"><ArrowUpRight size={17} /></span></div>
@@ -1107,14 +1242,14 @@ function App() {
               <span className={`stat-foot-dot ${isLoadingKijunSignals ? 'dot-loading' : kijunUnavailableCount ? 'dot-red' : 'dot-green'}`} />
               {isLoadingKijunSignals
                 ? 'Đang tải snapshot'
-                : kijunSnapshotError
+                : activeKijunSnapshotError
                   ? 'Chưa đọc được snapshot'
-                  : !kijunSnapshotAt
+                  : !activeKijunSnapshotAt
                     ? 'Chưa có snapshot'
                   : kijunUnavailableCount
-                    ? `${kijunUnavailableCount} coin chưa có dữ liệu${kijunSnapshotAt ? ` · Snapshot ${new Date(kijunSnapshotAt).toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}` : ''}`
-                    : kijunSnapshotAt
-                      ? `Snapshot ${new Date(kijunSnapshotAt).toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}`
+                    ? `${kijunUnavailableCount} coin chưa có dữ liệu${activeKijunSnapshotAt ? ` · Snapshot ${new Date(activeKijunSnapshotAt).toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}` : ''}`
+                    : activeKijunSnapshotAt
+                      ? `Snapshot ${new Date(activeKijunSnapshotAt).toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}`
                       : 'Watchlist trống'}
             </div>
           </article>
@@ -1127,7 +1262,9 @@ function App() {
                 ? 'Đang đồng bộ dữ liệu'
                 : `Giá trực tiếp từ ${activeTab === 'watchlist'
                   ? 'các sàn'
-                  : activeTab === 'catalog' ? 'Binance và Hyperliquid' : 'Binance'}`}
+                  : activeTab === 'catalog' || activeTab === 'kijun-today'
+                    ? 'Binance và Hyperliquid'
+                    : 'Binance'}`}
             </div>
           </article>
         </section>
@@ -1136,15 +1273,22 @@ function App() {
           <div className="panel-heading">
             <div>
               <div className="panel-title-row">
-                <h2>{activeTab === 'catalog' ? 'Danh mục thị trường' : activeWatchlist?.name || 'Watchlist'}</h2>
+                <h2>{activeTab === 'catalog'
+                  ? 'Danh mục thị trường'
+                  : activeTab === 'kijun-today' ? 'KJ today' : activeWatchlist?.name || 'Watchlist'}</h2>
                 <span className="count-badge">{coins.length}</span>
               </div>
               <p>{activeTab === 'catalog'
                 ? 'Binance Spot USDT trước, sau đó là các hợp đồng Perpetual chưa trùng trên Hyperliquid.'
-                : 'Danh sách coin Binance Spot của bạn.'}</p>
+                : activeTab === 'kijun-today'
+                  ? 'Danh sách tự cập nhật theo các coin có tín hiệu YES trong snapshot Kijun mới nhất.'
+                  : 'Danh sách coin Binance Spot của bạn.'}</p>
             </div>
             <div className="panel-tools">
-              {activeTab === 'market' && supabase && (
+              {activeTab === 'market'
+                && supabase
+                && activeWatchlist
+                && !isDefaultWatchlist(activeWatchlist) && (
                 <select
                   className="watchlist-select"
                   aria-label="Chọn watchlist"
@@ -1157,7 +1301,7 @@ function App() {
                   }}
                   disabled={!activeWatchlist}
                 >
-                  {marketWatchlists.map((list) => <option key={list.id} value={list.id}>{list.name}</option>)}
+                  {navigableMarketWatchlists.map((list) => <option key={list.id} value={list.id}>{list.name}</option>)}
                 </select>
               )}
               {isOwner && activeWatchlist && (
@@ -1207,8 +1351,8 @@ function App() {
               <button
                 className="icon-button filter-button"
                 type="button"
-                title={activeTab === 'catalog' ? 'Sắp xếp theo khối lượng 24 giờ' : 'Sắp xếp theo vốn hóa'}
-                onClick={() => changeSort(activeTab === 'catalog' ? 'volume' : 'market_cap_rank')}
+                title={isUniverseView ? 'Sắp xếp theo khối lượng 24 giờ' : 'Sắp xếp theo vốn hóa'}
+                onClick={() => changeSort(isUniverseView ? 'volume' : 'market_cap_rank')}
               >
                 <SlidersHorizontal size={16} />
               </button>
@@ -1219,7 +1363,7 @@ function App() {
             <table className="watchlist-table">
               <thead>
                 <tr>
-                  <th className="rank-col">{activeTab === 'catalog'
+                  <th className="rank-col">{isUniverseView
                     ? '#'
                     : <button type="button" className="sort-heading" onClick={() => changeSort('market_cap_rank')}># <ChevronDown size={12} /></button>}</th>
                   <th>TÀI SẢN</th>
@@ -1228,7 +1372,7 @@ function App() {
                   <th title={KIJUN_SIGNAL_DESCRIPTION}>KIJUN SIGNAL</th>
                   <th className="range-heading">BIÊN ĐỘ 24H</th>
                   <th><button type="button" className="sort-heading" onClick={() => changeSort('volume')}>KHỐI LƯỢNG 24H <ChevronDown size={12} /></button></th>
-                  <th className="chart-heading">{activeTab === 'catalog' ? 'SÀN' : 'BINANCE'}</th>
+                  <th className="chart-heading">{isUniverseView ? 'SÀN' : 'BINANCE'}</th>
                   {showMarketRowActions && <th className="action-heading"><span className="sr-only">Thao tác</span></th>}
                 </tr>
               </thead>
@@ -1238,10 +1382,16 @@ function App() {
                   const isPositive = (ticker?.change ?? 0) >= 0;
                   const marketUrl = coin.provider === 'hyperliquid'
                     ? `https://app.hyperliquid.xyz/trade/${encodeURIComponent(coin.symbol)}`
-                    : `https://www.binance.com/en/trade/${coin.symbol}_USDT`;
+                    : coin.provider === 'binance-futures'
+                      ? `https://www.binance.com/en/futures/${encodeURIComponent(coin.instrument)}`
+                      : coin.provider === 'okx'
+                        ? `https://www.okx.com/trade-spot/${encodeURIComponent(coin.instrument.toLowerCase())}`
+                        : coin.provider === 'coinbase'
+                          ? `https://www.coinbase.com/advanced-trade/spot/${encodeURIComponent(coin.instrument)}`
+                          : `https://www.binance.com/en/trade/${encodeURIComponent(coin.symbol)}_USDT`;
                   return (
                     <tr key={`${coin.provider}:${coin.instrument}`}>
-                      <td className="rank-cell">{activeTab === 'catalog'
+                      <td className="rank-cell">{isUniverseView
                         ? page * TABLE_PAGE_SIZE + coinIndex + 1
                         : coin.market_cap_rank ? `#${coin.market_cap_rank}` : '—'}</td>
                       <td>
@@ -1258,7 +1408,7 @@ function App() {
                         </span>
                       </td>
                       <td className="kijun-cell">
-                        <KijunSignal signal={kijunSignals[getKijunSignalKey(coin)]} />
+                        <KijunSignal signal={activeKijunSignals[getKijunSignalKey(coin)]} />
                       </td>
                       <td>
                         {ticker && Number.isFinite(ticker.low) && Number.isFinite(ticker.high) ? (
@@ -1271,7 +1421,7 @@ function App() {
                       <td className="volume-cell">{ticker ? formatCompact(ticker.volume) : <span className="muted-value">—</span>}</td>
                       <td>
                         <a className="market-link" href={marketUrl} target="_blank" rel="noreferrer" aria-label={`Mở ${coin.symbol} trên ${coin.exchange}`}>
-                          {activeTab === 'catalog' ? coin.exchange : 'Spot'} <ExternalLink size={12} />
+                          {isUniverseView ? coin.exchange : 'Spot'} <ExternalLink size={12} />
                         </a>
                       </td>
                       {showMarketRowActions && (
@@ -1288,6 +1438,10 @@ function App() {
                   <tr><td className="empty-cell" colSpan={showMarketRowActions ? 9 : 8}>
                     {activeTab === 'catalog' && isLoadingCatalog
                       ? <><LoaderCircle className="is-spinning" size={16} /> Đang tải danh mục thị trường...</>
+                      : activeTab === 'kijun-today' && (isLoadingCatalog || isLoadingMarketKijunSignals)
+                        ? <><LoaderCircle className="is-spinning" size={16} /> Đang tải tín hiệu Kijun...</>
+                        : activeTab === 'kijun-today'
+                          ? <><Search size={18} /> Hôm nay chưa có coin tín hiệu YES.</>
                       : <><Search size={18} /> Không tìm thấy coin phù hợp.</>}
                   </td></tr>
                 )}
@@ -1305,7 +1459,7 @@ function App() {
                 Sau
               </button>
             </div>
-            <span className="footer-source"><span className="status-dot" /> Nguồn giá <strong>{activeTab === 'catalog' ? 'Binance + Hyperliquid' : 'Binance Spot API'}</strong></span>
+            <span className="footer-source"><span className="status-dot" /> {activeTab === 'kijun-today' ? 'Nguồn tín hiệu' : 'Nguồn giá'} <strong>{activeTab === 'catalog' || activeTab === 'kijun-today' ? 'Binance + Hyperliquid' : 'Binance Spot API'}</strong></span>
           </div>
         </section> : <section className="watchlist-panel" id="watchlist">
           <div className="panel-heading">
@@ -1418,7 +1572,7 @@ function App() {
                         </span>
                       </td>
                       <td className="kijun-cell">
-                        <KijunSignal signal={kijunSignals[getKijunSignalKey(market)]} />
+                        <KijunSignal signal={activeKijunSignals[getKijunSignalKey(market)]} />
                       </td>
                       <td className="volume-cell">{ticker ? formatCompact(ticker.volume) : <span className="muted-value">—</span>}</td>
                       <td>
