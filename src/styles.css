@@ -89,9 +89,21 @@ button:focus-visible, a:focus-visible, input:focus-visible {
   border: 2px solid #1e2329;
   border-radius: 2px;
 }
-.main-nav { align-self: stretch; display: flex; align-items: stretch; gap: 27px; }
+.main-nav {
+  min-width: 0;
+  flex: 1 1 auto;
+  align-self: stretch;
+  display: flex;
+  align-items: stretch;
+  gap: 27px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.main-nav::-webkit-scrollbar { display: none; }
 .nav-link {
   position: relative;
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   padding: 0;
@@ -102,6 +114,7 @@ button:focus-visible, a:focus-visible, input:focus-visible {
   font: inherit;
   font-size: 13px;
   font-weight: 500;
+  white-space: nowrap;
 }
 .nav-link:hover, .nav-link-active { color: var(--text-primary); }
 .nav-link-active::after {
@@ -114,6 +127,7 @@ button:focus-visible, a:focus-visible, input:focus-visible {
   content: "";
 }
 .topbar-right {
+  flex: 0 0 auto;
   margin-left: auto;
   display: flex;
   align-items: center;

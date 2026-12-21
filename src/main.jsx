@@ -257,6 +257,7 @@ function App() {
   const [activeMarketWatchlistId, setActiveMarketWatchlistId] = useState('');
   const [activeMultiWatchlistId, setActiveMultiWatchlistId] = useState('');
   const [activeTab, setActiveTab] = useState('watchlist');
+  const [activeNavTarget, setActiveNavTarget] = useState('');
   const [theme, setTheme] = useState(() => (
     window.localStorage.getItem('coinwatch-theme') === 'dark' ? 'dark' : 'light'
   ));
@@ -392,6 +393,7 @@ function App() {
 
   const marketWatchlists = watchlists.filter((list) => list.market_type === 'binance-spot');
   const multiExchangeWatchlists = watchlists.filter((list) => list.market_type === 'multi-exchange');
+  const navWatchlists = [...marketWatchlists, ...multiExchangeWatchlists];
   const activeWatchlist = activeTab === 'market'
     ? marketWatchlists.find((list) => list.id === activeMarketWatchlistId) || marketWatchlists[0] || null
     : multiExchangeWatchlists.find((list) => list.id === activeMultiWatchlistId) || multiExchangeWatchlists[0] || null;
@@ -631,6 +633,7 @@ function App() {
     setWatchlists((current) => [...current, { ...data, coins: [] }]);
     if (marketType === 'binance-spot') setActiveMarketWatchlistId(data.id);
     else setActiveMultiWatchlistId(data.id);
+    setActiveNavTarget(data.id);
     setSearch('');
     setModal('');
     showToast(`Đã tạo watchlist “${data.name}”.`);
@@ -683,6 +686,7 @@ function App() {
     setWatchlists((current) => current.filter((list) => list.id !== activeWatchlist.id));
     if (activeWatchlist.market_type === 'binance-spot') setActiveMarketWatchlistId(remaining[0]?.id || '');
     else setActiveMultiWatchlistId(remaining[0]?.id || '');
+    setActiveNavTarget(remaining[0]?.id || '');
     showToast(`Đã xóa watchlist “${activeWatchlist.name}”.`);
   };
 
@@ -769,21 +773,51 @@ function App() {
         </a>
         <nav className="main-nav" aria-label="Điều hướng chính">
           <button
-            className={`nav-link ${activeTab === 'market' ? 'nav-link-active' : ''}`}
+            className={`nav-link ${activeNavTarget === 'market' || (!activeNavTarget && activeTab === 'market') ? 'nav-link-active' : ''}`}
             type="button"
-            aria-pressed={activeTab === 'market'}
-            onClick={() => setActiveTab('market')}
+            aria-pressed={activeNavTarget === 'market' || (!activeNavTarget && activeTab === 'market')}
+            onClick={() => {
+              setActiveNavTarget('market');
+              setActiveTab('market');
+              setSearch('');
+            }}
           >
             Thị trường
           </button>
-          <button
-            className={`nav-link ${activeTab === 'watchlist' ? 'nav-link-active' : ''}`}
-            type="button"
-            aria-pressed={activeTab === 'watchlist'}
-            onClick={() => setActiveTab('watchlist')}
-          >
-            Watchlist
-          </button>
+          {navWatchlists.length ? navWatchlists.map((list) => {
+            const isActive = activeNavTarget === list.id
+              || (!activeNavTarget && activeWatchlist?.id === list.id);
+            return (
+              <button
+                className={`nav-link ${isActive ? 'nav-link-active' : ''}`}
+                type="button"
+                key={list.id}
+                aria-pressed={isActive}
+                onClick={() => {
+                  if (list.market_type === 'binance-spot') setActiveMarketWatchlistId(list.id);
+                  else setActiveMultiWatchlistId(list.id);
+                  setActiveNavTarget(list.id);
+                  setActiveTab(list.market_type === 'binance-spot' ? 'market' : 'watchlist');
+                  setSearch('');
+                }}
+              >
+                {list.name}
+              </button>
+            );
+          }) : (
+            <button
+              className={`nav-link ${activeNavTarget !== 'market' && activeTab === 'watchlist' ? 'nav-link-active' : ''}`}
+              type="button"
+              aria-pressed={activeNavTarget !== 'market' && activeTab === 'watchlist'}
+              onClick={() => {
+                setActiveNavTarget('');
+                setActiveTab('watchlist');
+                setSearch('');
+              }}
+            >
+              Watchlist
+            </button>
+          )}
         </nav>
         <div className="topbar-right">
           <span className="market-status"><span className="status-dot" /> Thị trường đang mở</span>
@@ -914,6 +948,7 @@ function App() {
                   onChange={(event) => {
                     if (activeTab === 'market') setActiveMarketWatchlistId(event.target.value);
                     else setActiveMultiWatchlistId(event.target.value);
+                    setActiveNavTarget(event.target.value);
                     setSearch('');
                   }}
                   disabled={!activeWatchlist}
@@ -1048,6 +1083,7 @@ function App() {
                   value={activeWatchlist?.id || ''}
                   onChange={(event) => {
                     setActiveMultiWatchlistId(event.target.value);
+                    setActiveNavTarget(event.target.value);
                     setSearch('');
                   }}
                   disabled={!activeWatchlist}
