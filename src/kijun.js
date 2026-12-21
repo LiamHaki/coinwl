@@ -9,5 +9,7 @@ export function isBullishKijunCross(candles) {
   const kijun = (highestHigh + lowestLow) / 2;
   const latestCandle = recentCandles[recentCandles.length - 1];
 
-  return latestCandle.low < kijun && latestCandle.close > kijun;
+  return latestCandle.low < kijun
+    && latestCandle.close > kijun
+    && latestCandle.close > latestCandle.open;
 }

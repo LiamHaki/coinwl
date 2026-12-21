@@ -35,7 +35,7 @@ const REFRESH_INTERVAL = 30_000;
 const KIJUN_REFRESH_INTERVAL = 15 * 60_000;
 const KIJUN_BATCH_SIZE = 8;
 const DAY_MILLISECONDS = 24 * 60 * 60 * 1000;
-const KIJUN_SIGNAL_DESCRIPTION = 'Nến 1D đã đóng; Kijun = (đỉnh cao nhất + đáy thấp nhất) / 2 của 26 nến. YES khi low < Kijun và close > Kijun. Làm mới mỗi 15 phút.';
+const KIJUN_SIGNAL_DESCRIPTION = 'Nến 1D đã đóng; Kijun = (đỉnh cao nhất + đáy thấp nhất) / 2 của 26 nến. YES khi low < Kijun, close > Kijun và close > open (nến xanh). Làm mới mỗi 15 phút.';
 const CUSTOM_MARKETS = [
   { symbol: 'NMR', name: 'Numeraire', instrument: 'NMRUSDT', exchange: 'Binance Perpetual', provider: 'binance-futures' },
   { symbol: 'LIT', name: 'LIT', instrument: 'LIT-USDT', exchange: 'OKX Spot', provider: 'okx' },
@@ -162,8 +162,13 @@ function getKijunSignalKey(market) {
   return `${market.provider}:${market.instrument}`;
 }
 
-function normalizeKijunCandle(high, low, close) {
-  const candle = { high: Number(high), low: Number(low), close: Number(close) };
+function normalizeKijunCandle(open, high, low, close) {
+  const candle = {
+    open: Number(open),
+    high: Number(high),
+    low: Number(low),
+    close: Number(close),
+  };
   if (!Object.values(candle).every(Number.isFinite)) {
     throw new Error('Sàn trả về nến ngày không hợp lệ.');
   }
@@ -184,7 +189,7 @@ async function fetchDailyKijunCandles(market, asOfMs) {
     return candles
       .filter((candle) => Array.isArray(candle) && Number(candle[6]) < asOfMs)
       .sort((left, right) => Number(left[0]) - Number(right[0]))
-      .map((candle) => normalizeKijunCandle(candle[2], candle[3], candle[4]));
+      .map((candle) => normalizeKijunCandle(candle[1], candle[2], candle[3], candle[4]));
   }
 
   if (market.provider === 'okx') {
@@ -199,7 +204,7 @@ async function fetchDailyKijunCandles(market, asOfMs) {
     return result.data
       .filter((candle) => String(candle[8]) === '1' && Number(candle[0]) + DAY_MILLISECONDS <= asOfMs)
       .sort((left, right) => Number(left[0]) - Number(right[0]))
-      .map((candle) => normalizeKijunCandle(candle[2], candle[3], candle[4]));
+      .map((candle) => normalizeKijunCandle(candle[1], candle[2], candle[3], candle[4]));
   }
 
   if (market.provider === 'coinbase') {
@@ -214,7 +219,7 @@ async function fetchDailyKijunCandles(market, asOfMs) {
     return candles
       .filter((candle) => Number(candle[0]) + DAY_MILLISECONDS / 1000 <= asOfMs / 1000)
       .sort((left, right) => Number(left[0]) - Number(right[0]))
-      .map((candle) => normalizeKijunCandle(candle[2], candle[1], candle[4]));
+      .map((candle) => normalizeKijunCandle(candle[3], candle[2], candle[1], candle[4]));
   }
 
   if (market.provider === 'hyperliquid') {
@@ -235,7 +240,7 @@ async function fetchDailyKijunCandles(market, asOfMs) {
     return candles
       .filter((candle) => Number(candle.t) + DAY_MILLISECONDS <= asOfMs)
       .sort((left, right) => Number(left.t) - Number(right.t))
-      .map((candle) => normalizeKijunCandle(candle.h, candle.l, candle.c));
+      .map((candle) => normalizeKijunCandle(candle.o, candle.h, candle.l, candle.c));
   }
 
   throw new Error(`Chưa hỗ trợ nguồn nến cho ${market.exchange}.`);
@@ -278,7 +283,7 @@ function KijunSignal({ signal }) {
   }
   if (signal.status === 'yes') {
     return (
-      <span className="kijun-signal kijun-signal-positive" aria-label="YES: có tín hiệu Kijun tăng trên nến 1D đã đóng" title="Đáy nến dưới Kijun và giá đóng cửa trên Kijun">
+      <span className="kijun-signal kijun-signal-positive" aria-label="YES: nến 1D xanh cắt lên Kijun" title="Nến xanh: close > open; đáy nến dưới Kijun và giá đóng cửa trên Kijun">
         <Check size={14} /> YES
       </span>
     );
@@ -291,7 +296,7 @@ function KijunSignal({ signal }) {
     );
   }
   return (
-    <span className="kijun-signal kijun-signal-neutral" aria-label="Không có tín hiệu Kijun tăng trên nến 1D đã đóng" title="Không có tín hiệu cắt lên Kijun trên nến 1D đã đóng">
+    <span className="kijun-signal kijun-signal-neutral" aria-label="Không có tín hiệu Kijun tăng trên nến 1D đã đóng" title="Cần nến xanh (close > open), đáy dưới Kijun và giá đóng cửa trên Kijun">
       —
     </span>
   );
