@@ -189,21 +189,36 @@ function getCoinColor(symbol) {
   return colors[symbol] || '#38c8a4';
 }
 
-function CoinAvatar({ symbol }) {
-  const [failedSymbol, setFailedSymbol] = useState('');
-  const logoUrl = `https://assets.coincap.io/assets/icons/${encodeURIComponent(symbol.toLowerCase())}@2x.png`;
+const HYPERLIQUID_LOGO_SYMBOLS = new Set(['LIT', 'ENA', 'TAO', 'VVV', 'GRAM', 'XTEN', 'USELESS']);
+
+function CoinAvatarImage({ symbol, provider }) {
+  const [logoIndex, setLogoIndex] = useState(0);
+  const useHyperliquidLogo = provider === 'hyperliquid' || HYPERLIQUID_LOGO_SYMBOLS.has(symbol.toUpperCase());
+  const logoUrls = [
+    ...(useHyperliquidLogo
+      ? [`https://app.hyperliquid.xyz/coins/${encodeURIComponent(symbol.toUpperCase())}.svg`]
+      : []),
+    `https://assets.coincap.io/assets/icons/${encodeURIComponent(symbol.toLowerCase())}@2x.png`,
+  ];
+
+  if (logoIndex >= logoUrls.length) return symbol.slice(0, 1);
+
+  return (
+    <img
+      src={logoUrls[logoIndex]}
+      alt=""
+      aria-hidden="true"
+      loading="lazy"
+      decoding="async"
+      onError={() => setLogoIndex((index) => index + 1)}
+    />
+  );
+}
+
+function CoinAvatar({ symbol, provider }) {
   return (
     <span className="coin-avatar" style={{ '--coin-color': getCoinColor(symbol) }}>
-      {failedSymbol !== symbol ? (
-        <img
-          src={logoUrl}
-          alt=""
-          aria-hidden="true"
-          loading="lazy"
-          decoding="async"
-          onError={() => setFailedSymbol(symbol)}
-        />
-      ) : symbol.slice(0, 1)}
+      <CoinAvatarImage key={`${provider || ''}:${symbol}`} symbol={symbol} provider={provider} />
     </span>
   );
 }
@@ -974,7 +989,7 @@ function App() {
                       <td className="rank-cell">{coin.market_cap_rank ? `#${coin.market_cap_rank}` : '—'}</td>
                       <td>
                         <div className="asset-cell">
-                          <CoinAvatar symbol={coin.symbol} />
+                          <CoinAvatar symbol={coin.symbol} provider={coin.provider} />
                           <span className="asset-name">{coin.name}<small>{coin.symbol}</small></span>
                         </div>
                       </td>
@@ -1109,7 +1124,7 @@ function App() {
                     <tr key={market.instrument}>
                       <td>
                         <div className="asset-cell">
-                          <CoinAvatar symbol={market.symbol} />
+                          <CoinAvatar symbol={market.symbol} provider={market.provider} />
                           <span className="asset-name">{market.name}<small>{market.instrument}</small></span>
                         </div>
                       </td>
@@ -1248,7 +1263,7 @@ function App() {
             </div>
             {selectedMarket ? (
               <div className="selected-market">
-                <CoinAvatar symbol={selectedMarket.symbol} />
+                <CoinAvatar symbol={selectedMarket.symbol} provider={selectedMarket.provider} />
                 <span><strong>{selectedMarket.instrument}</strong><small>{selectedMarket.exchange}</small></span>
                 <Check size={17} />
               </div>
@@ -1261,7 +1276,7 @@ function App() {
                     setMarketName('');
                     setCoinError('');
                   }}>
-                    <CoinAvatar symbol={market.symbol} />
+                    <CoinAvatar symbol={market.symbol} provider={market.provider} />
                     <span><strong>{market.symbol}</strong><small>{market.instrument} · {market.exchange}</small></span>
                     <Plus size={16} />
                   </button>
