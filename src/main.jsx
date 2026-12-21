@@ -30,6 +30,98 @@ import './styles.css';
 
 const BINANCE_API = 'https://api.binance.com/api/v3';
 const REFRESH_INTERVAL = 30_000;
+const CUSTOM_MARKETS = [
+  { symbol: 'NMR', name: 'Numeraire', instrument: 'NMRUSDT', exchange: 'Binance Perpetual', provider: 'binance-futures' },
+  { symbol: 'LIT', name: 'LIT', instrument: 'LIT-USDT', exchange: 'OKX Spot', provider: 'okx' },
+  { symbol: 'ENA', name: 'Ethena', instrument: 'ENAUSDT', exchange: 'Binance Spot', provider: 'binance-spot' },
+  { symbol: 'TAO', name: 'Bittensor', instrument: 'TAOUSDT', exchange: 'Binance Spot', provider: 'binance-spot' },
+  { symbol: 'VVV', name: 'Venice Token', instrument: 'VVV-USD', exchange: 'Coinbase Spot', provider: 'coinbase' },
+  { symbol: 'GRAM', name: 'Gram', instrument: 'GRAMUSDT', exchange: 'Binance Spot', provider: 'binance-spot' },
+  { symbol: 'XTEN', name: 'XTEN', instrument: 'XTEN-USD', exchange: 'Hyperliquid Perpetual', provider: 'hyperliquid' },
+  { symbol: 'USELESS', name: 'Useless', instrument: 'USELESSUSDT', exchange: 'Binance Perpetual', provider: 'binance-futures' },
+];
+
+async function fetchJson(url, options) {
+  const response = await fetch(url, options);
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return response.json();
+}
+
+function normalizeTicker(price, change, high, low, volume) {
+  return {
+    price: Number(price),
+    change: Number(change),
+    high: Number(high),
+    low: Number(low),
+    volume: Number(volume),
+  };
+}
+
+async function fetchCustomMarketPrice(market) {
+  if (market.provider === 'binance-spot' || market.provider === 'binance-futures') {
+    const endpoint = market.provider === 'binance-spot'
+      ? `${BINANCE_API}/ticker/24hr?symbol=${market.instrument}`
+      : `https://fapi.binance.com/fapi/v1/ticker/24hr?symbol=${market.instrument}`;
+    const ticker = await fetchJson(endpoint);
+    return normalizeTicker(
+      ticker.lastPrice,
+      ticker.priceChangePercent,
+      ticker.highPrice,
+      ticker.lowPrice,
+      ticker.quoteVolume,
+    );
+  }
+
+  if (market.provider === 'okx') {
+    const result = await fetchJson(`https://www.okx.com/api/v5/market/ticker?instId=${market.instrument}`);
+    const ticker = result.data?.[0];
+    if (result.code !== '0' || !ticker) throw new Error('OKX không trả về ticker');
+    const price = Number(ticker.last);
+    const open = Number(ticker.open24h);
+    return normalizeTicker(
+      price,
+      ((price - open) / open) * 100,
+      ticker.high24h,
+      ticker.low24h,
+      Number(ticker.vol24h) * price,
+    );
+  }
+
+  if (market.provider === 'coinbase') {
+    const product = encodeURIComponent(market.instrument);
+    const [ticker, stats] = await Promise.all([
+      fetchJson(`https://api.exchange.coinbase.com/products/${product}/ticker`),
+      fetchJson(`https://api.exchange.coinbase.com/products/${product}/stats`),
+    ]);
+    const price = Number(ticker.price);
+    const open = Number(stats.open);
+    return normalizeTicker(
+      price,
+      ((price - open) / open) * 100,
+      stats.high,
+      stats.low,
+      Number(stats.volume) * price,
+    );
+  }
+
+  const [metadata, contexts] = await fetchJson('https://api.hyperliquid.xyz/info', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ type: 'metaAndAssetCtxs' }),
+  });
+  const index = metadata.universe.findIndex((asset) => asset.name === market.symbol);
+  const context = contexts[index];
+  if (!context) throw new Error('Hyperliquid không trả về ticker');
+  const price = Number(context.markPx);
+  const previousPrice = Number(context.prevDayPx);
+  return normalizeTicker(
+    price,
+    ((price - previousPrice) / previousPrice) * 100,
+    NaN,
+    NaN,
+    context.dayNtlVlm,
+  );
+}
 
 function formatPrice(value) {
   if (!Number.isFinite(value)) return '—';
@@ -106,10 +198,15 @@ function Modal({ title, eyebrow, onClose, children, className = '' }) {
 
 function App() {
   const [coins, setCoins] = useState(supabase ? [] : seedCoins);
+  const [activeTab, setActiveTab] = useState('market');
   const [theme, setTheme] = useState(() => (
     window.localStorage.getItem('coinwatch-theme') === 'dark' ? 'dark' : 'light'
   ));
   const [prices, setPrices] = useState({});
+  const [customPrices, setCustomPrices] = useState({});
+  const [customLastUpdated, setCustomLastUpdated] = useState(null);
+  const [customPriceError, setCustomPriceError] = useState(false);
+  const [isRefreshingCustom, setIsRefreshingCustom] = useState(false);
   const [session, setSession] = useState(null);
   const [isOwner, setIsOwner] = useState(false);
   const [search, setSearch] = useState('');
@@ -230,12 +327,36 @@ function App() {
     }
   }, [coins]);
 
+  const refreshCustomPrices = useCallback(async () => {
+    setIsRefreshingCustom(true);
+    const results = await Promise.all(CUSTOM_MARKETS.map(async (market) => {
+      try {
+        return [market.instrument, await fetchCustomMarketPrice(market)];
+      } catch (error) {
+        console.error(`Unable to refresh ${market.exchange} ticker for ${market.instrument}:`, error);
+        return [market.instrument, null];
+      }
+    }));
+    const nextPrices = Object.fromEntries(results.filter(([, ticker]) => ticker));
+    setCustomPrices((current) => ({ ...current, ...nextPrices }));
+    setCustomPriceError(results.some(([, ticker]) => !ticker));
+    setCustomLastUpdated(new Date());
+    setIsRefreshingCustom(false);
+  }, []);
+
   useEffect(() => {
     if (!coins.length) return undefined;
     refreshPrices();
     const intervalId = window.setInterval(refreshPrices, REFRESH_INTERVAL);
     return () => window.clearInterval(intervalId);
   }, [coins, refreshPrices]);
+
+  useEffect(() => {
+    if (activeTab !== 'watchlist') return undefined;
+    refreshCustomPrices();
+    const intervalId = window.setInterval(refreshCustomPrices, REFRESH_INTERVAL);
+    return () => window.clearInterval(intervalId);
+  }, [activeTab, refreshCustomPrices]);
 
   useEffect(() => {
     if (modal !== 'add') {
@@ -305,6 +426,27 @@ function App() {
     () => coins.filter((coin) => (prices[coin.binance_symbol]?.change ?? 0) < 0).length,
     [coins, prices],
   );
+  const customGainers = useMemo(
+    () => CUSTOM_MARKETS.filter((market) => (customPrices[market.instrument]?.change ?? 0) > 0).length,
+    [customPrices],
+  );
+  const customLosers = useMemo(
+    () => CUSTOM_MARKETS.filter((market) => (customPrices[market.instrument]?.change ?? 0) < 0).length,
+    [customPrices],
+  );
+  const activeCoinCount = activeTab === 'watchlist' ? CUSTOM_MARKETS.length : coins.length;
+  const activeGainers = activeTab === 'watchlist' ? customGainers : gainers;
+  const activeLosers = activeTab === 'watchlist' ? customLosers : losers;
+  const activeLastUpdated = activeTab === 'watchlist' ? customLastUpdated : lastUpdated;
+  const isActiveRefreshing = activeTab === 'watchlist' ? isRefreshingCustom : isRefreshing;
+  const visibleCustomMarkets = useMemo(() => {
+    const normalizedSearch = search.trim().toLowerCase();
+    return CUSTOM_MARKETS.filter((market) => !normalizedSearch
+      || market.name.toLowerCase().includes(normalizedSearch)
+      || market.symbol.toLowerCase().includes(normalizedSearch)
+      || market.instrument.toLowerCase().includes(normalizedSearch)
+      || market.exchange.toLowerCase().includes(normalizedSearch));
+  }, [search]);
 
   const filteredMarkets = useMemo(() => {
     const query = marketSearch.trim().toLowerCase();
@@ -424,8 +566,22 @@ function App() {
           <span>coin<span className="brand-accent">watch</span></span>
         </a>
         <nav className="main-nav" aria-label="Điều hướng chính">
-          <a className="nav-link" href="#overview">Thị trường</a>
-          <a className="nav-link nav-link-active" href="#watchlist">Watchlist</a>
+          <button
+            className={`nav-link ${activeTab === 'market' ? 'nav-link-active' : ''}`}
+            type="button"
+            aria-pressed={activeTab === 'market'}
+            onClick={() => setActiveTab('market')}
+          >
+            Thị trường
+          </button>
+          <button
+            className={`nav-link ${activeTab === 'watchlist' ? 'nav-link-active' : ''}`}
+            type="button"
+            aria-pressed={activeTab === 'watchlist'}
+            onClick={() => setActiveTab('watchlist')}
+          >
+            Watchlist
+          </button>
         </nav>
         <div className="topbar-right">
           <span className="market-status"><span className="status-dot" /> Thị trường đang mở</span>
@@ -459,20 +615,24 @@ function App() {
           <div className="hero-copy">
             <div className="eyebrow hero-eyebrow"><Sparkles size={14} /> TỔNG QUAN THỊ TRƯỜNG</div>
             <h1>Thị trường crypto,<br /><span>theo dõi theo cách của bạn.</span></h1>
-            <p>Cập nhật giá Binance Spot và những tài sản bạn quan tâm.</p>
+            <p>{activeTab === 'watchlist'
+              ? 'Theo dõi các thị trường bạn quan tâm trên nhiều sàn giao dịch.'
+              : 'Cập nhật giá Binance Spot và những tài sản bạn quan tâm.'}</p>
             <div className="hero-meta">
-              <span><span className="status-dot" /> Binance Spot</span>
+              <span><span className="status-dot" /> {activeTab === 'watchlist' ? 'Đa sàn' : 'Binance Spot'}</span>
               <span className="meta-separator">/</span>
-              <span>Định giá theo USDT</span>
+              <span>{activeTab === 'watchlist' ? 'Giá theo đồng định giá của từng thị trường' : 'Định giá theo USDT'}</span>
               <span className="meta-separator">/</span>
               <span className="update-meta"><Clock3 size={13} /> Tự cập nhật 30 giây</span>
             </div>
           </div>
           <div className="hero-actions">
-            <button className="button button-secondary" type="button" onClick={shareWatchlist}>
-              {copied ? <Check size={16} /> : <Copy size={16} />}
-              <span>{copied ? 'Đã sao chép' : 'Chia sẻ watchlist'}</span>
-            </button>
+            {activeTab === 'market' && (
+              <button className="button button-secondary" type="button" onClick={shareWatchlist}>
+                {copied ? <Check size={16} /> : <Copy size={16} />}
+                <span>{copied ? 'Đã sao chép' : 'Chia sẻ watchlist'}</span>
+              </button>
+            )}
             {isOwner && (
               <button className="button button-primary" type="button" onClick={openAddModal}>
                 <Plus size={17} /><span>Thêm coin</span>
@@ -492,40 +652,47 @@ function App() {
             <CircleHelp size={17} /><span>{dataError}</span>
           </div>
         )}
-        {priceError && (
+        {activeTab === 'market' && priceError && (
           <div className="notice notice-warning">
             <CircleHelp size={17} /><span>{priceError}</span>
             <button type="button" className="notice-action" onClick={refreshPrices}>Thử lại</button>
+          </div>
+        )}
+        {activeTab === 'watchlist' && customPriceError && (
+          <div className="notice notice-warning">
+            <CircleHelp size={17} />
+            <span>Một số sàn chưa trả được dữ liệu giá. Các thị trường đó sẽ tự được thử lại sau.</span>
+            <button type="button" className="notice-action" onClick={refreshCustomPrices}>Thử lại</button>
           </div>
         )}
 
         <section className="stats-grid" aria-label="Tổng quan watchlist">
           <article className="stat-card stat-card-primary">
             <div className="stat-top"><span className="stat-label">TÀI SẢN THEO DÕI</span><span className="stat-icon"><Eye size={16} /></span></div>
-            <div className="stat-value">{coins.length.toString().padStart(2, '0')}<span className="stat-unit"> coins</span></div>
-            <div className="stat-foot"><span className="stat-foot-dot" /> Danh sách cá nhân</div>
+            <div className="stat-value">{activeCoinCount.toString().padStart(2, '0')}<span className="stat-unit"> coins</span></div>
+            <div className="stat-foot"><span className="stat-foot-dot" /> {activeTab === 'watchlist' ? 'Danh sách đa sàn' : 'Danh sách cá nhân'}</div>
           </article>
           <article className="stat-card">
             <div className="stat-top"><span className="stat-label">ĐANG TĂNG</span><span className="stat-icon stat-icon-green"><ArrowUpRight size={17} /></span></div>
-            <div className="stat-value stat-value-green">{gainers.toString().padStart(2, '0')}<span className="stat-unit"> assets</span></div>
+            <div className="stat-value stat-value-green">{activeGainers.toString().padStart(2, '0')}<span className="stat-unit"> assets</span></div>
             <div className="stat-foot"><span className="stat-foot-dot dot-green" /> Biến động 24 giờ</div>
           </article>
           <article className="stat-card">
             <div className="stat-top"><span className="stat-label">ĐANG GIẢM</span><span className="stat-icon stat-icon-red"><ArrowDownRight size={17} /></span></div>
-            <div className="stat-value stat-value-red">{losers.toString().padStart(2, '0')}<span className="stat-unit"> assets</span></div>
+            <div className="stat-value stat-value-red">{activeLosers.toString().padStart(2, '0')}<span className="stat-unit"> assets</span></div>
             <div className="stat-foot"><span className="stat-foot-dot dot-red" /> Biến động 24 giờ</div>
           </article>
           <article className="stat-card stat-card-update">
             <div className="stat-top"><span className="stat-label">CẬP NHẬT GẦN NHẤT</span><span className="stat-icon"><RefreshCw size={15} /></span></div>
-            <div className="stat-value stat-time">{lastUpdated ? lastUpdated.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'Đang tải'}</div>
+            <div className="stat-value stat-time">{activeLastUpdated ? activeLastUpdated.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'Đang tải'}</div>
             <div className="stat-foot">
-              <span className={`stat-foot-dot ${isRefreshing ? 'dot-loading' : ''}`} />
-              {isRefreshing ? 'Đang đồng bộ dữ liệu' : 'Giá trực tiếp từ Binance'}
+              <span className={`stat-foot-dot ${isActiveRefreshing ? 'dot-loading' : ''}`} />
+              {isActiveRefreshing ? 'Đang đồng bộ dữ liệu' : `Giá trực tiếp từ ${activeTab === 'watchlist' ? 'các sàn' : 'Binance'}`}
             </div>
           </article>
         </section>
 
-        <section className="watchlist-panel" id="watchlist">
+        {activeTab === 'market' ? <section className="watchlist-panel" id="market-list">
           <div className="panel-heading">
             <div>
               <div className="panel-title-row"><h2>Watchlist</h2><span className="count-badge">{coins.length}</span></div>
@@ -627,7 +794,95 @@ function App() {
             <span>Hiển thị <strong>{visibleCoins.length}</strong> / {coins.length} tài sản</span>
             <span className="footer-source"><span className="status-dot" /> Nguồn giá <strong>Binance Spot API</strong></span>
           </div>
-        </section>
+        </section> : <section className="watchlist-panel" id="watchlist">
+          <div className="panel-heading">
+            <div>
+              <div className="panel-title-row"><h2>Watchlist</h2><span className="count-badge">{CUSTOM_MARKETS.length}</span></div>
+              <p>Giá và biến động 24 giờ từ sàn giao dịch của từng thị trường.</p>
+            </div>
+            <div className="panel-tools">
+              <label className="search-box">
+                <Search size={16} />
+                <input
+                  type="search"
+                  placeholder="Tìm coin hoặc sàn..."
+                  aria-label="Tìm coin hoặc sàn"
+                  value={search}
+                  onChange={(event) => setSearch(event.target.value)}
+                />
+                {search && <button type="button" aria-label="Xóa tìm kiếm" onClick={() => setSearch('')}><X size={14} /></button>}
+              </label>
+              <button
+                className={`icon-button refresh-button ${isRefreshingCustom ? 'is-spinning' : ''}`}
+                type="button"
+                title="Làm mới giá"
+                aria-label="Làm mới giá"
+                onClick={refreshCustomPrices}
+                disabled={isRefreshingCustom}
+              >
+                <RefreshCw size={16} />
+              </button>
+            </div>
+          </div>
+          <div className="table-scroll">
+            <table className="watchlist-table custom-watchlist-table">
+              <thead>
+                <tr>
+                  <th>TÀI SẢN</th>
+                  <th>GIÁ CUỐI</th>
+                  <th>24H</th>
+                  <th>DOANH SỐ 24H</th>
+                  <th>SÀN</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visibleCustomMarkets.map((market) => {
+                  const ticker = customPrices[market.instrument];
+                  const isPositive = (ticker?.change ?? 0) >= 0;
+                  const marketUrl = market.provider === 'binance-futures'
+                    ? `https://www.binance.com/en/futures/${market.instrument}`
+                    : market.provider === 'binance-spot'
+                      ? `https://www.binance.com/en/trade/${market.symbol}_USDT?type=spot`
+                      : market.provider === 'okx'
+                        ? `https://www.okx.com/trade-spot/${market.instrument.toLowerCase()}`
+                        : market.provider === 'coinbase'
+                          ? `https://www.coinbase.com/advanced-trade/spot/${market.instrument}`
+                          : `https://app.hyperliquid.xyz/trade/${market.symbol}`;
+                  return (
+                    <tr key={market.instrument}>
+                      <td>
+                        <div className="asset-cell">
+                          <CoinAvatar symbol={market.symbol} />
+                          <span className="asset-name">{market.name}<small>{market.instrument}</small></span>
+                        </div>
+                      </td>
+                      <td className="price-cell">{ticker ? formatPrice(ticker.price) : <span className="muted-value">—</span>}</td>
+                      <td>
+                        <span className={`change-pill ${ticker ? (isPositive ? 'change-positive' : 'change-negative') : 'change-neutral'}`}>
+                          {ticker && (isPositive ? <ArrowUpRight size={13} /> : <ArrowDownRight size={13} />)}
+                          {ticker ? formatPercent(ticker.change) : '—'}
+                        </span>
+                      </td>
+                      <td className="volume-cell">{ticker ? formatCompact(ticker.volume) : <span className="muted-value">—</span>}</td>
+                      <td>
+                        <a className="market-link" href={marketUrl} target="_blank" rel="noreferrer">
+                          {market.exchange} <ExternalLink size={12} />
+                        </a>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {!visibleCustomMarkets.length && (
+                  <tr><td className="empty-cell" colSpan={5}><Search size={18} /> Không tìm thấy coin phù hợp.</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+          <div className="table-footer">
+            <span>Hiển thị <strong>{visibleCustomMarkets.length}</strong> / {CUSTOM_MARKETS.length} tài sản</span>
+            <span className="footer-source"><span className="status-dot" /> Nguồn giá <strong>API của từng sàn</strong></span>
+          </div>
+        </section>}
 
         <footer className="page-footer">
           <span><span className="brand-mini">cw</span> Coinwatch <span className="footer-divider">·</span> Watchlist cá nhân</span>

@@ -41,3 +41,5 @@ Không đưa `service_role` key vào `.env` frontend hoặc mã nguồn. Chỉ c
 ## Danh sách seed và nguồn giá
 
 Watchlist khởi tạo gồm 50 coin có vốn hóa lớn nhất trong các tài sản có cặp USDT Spot đang giao dịch trên Binance, dựa trên snapshot CoinPaprika và trạng thái cặp Spot Binance ngày 20/12/2026. Hạng vốn hóa là snapshot ban đầu; giá, biên độ và khối lượng được lấy trực tiếp từ Binance.
+
+Tab **Watchlist** riêng theo dõi các thị trường NMRUSDT, LIT-USDT, ENAUSDT, TAOUSDT, VVV-USD, GRAMUSDT, XTEN-USD và USELESSUSDT. Giá được làm mới mỗi 30 giây từ Binance Spot/Futures, OKX, Coinbase và Hyperliquid theo sàn của từng thị trường. Danh sách này được cấu hình trong ứng dụng và không thay đổi dữ liệu watchlist Binance trên Supabase.
