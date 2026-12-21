@@ -198,7 +198,7 @@ function Modal({ title, eyebrow, onClose, children, className = '' }) {
 
 function App() {
   const [coins, setCoins] = useState(supabase ? [] : seedCoins);
-  const [activeTab, setActiveTab] = useState('market');
+  const [activeTab, setActiveTab] = useState('watchlist');
   const [theme, setTheme] = useState(() => (
     window.localStorage.getItem('coinwatch-theme') === 'dark' ? 'dark' : 'light'
   ));
