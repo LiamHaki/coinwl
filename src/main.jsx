@@ -177,20 +177,66 @@ function getCoinColor(symbol) {
     AVAX: '#e84142', SUI: '#69c5f3', DOT: '#e6007a', SHIB: '#ed6b37',
     PEPE: '#80bd49', TON: '#5c9bff', LTC: '#a8b1c2', BCH: '#8dc351',
   };
-  return colors[symbol] || '#38c8a4';
+  if (colors[symbol]) return colors[symbol];
+  const palette = ['#2E6F54', '#163A4A', '#3B82F6', '#6366F1', '#8B5CF6', '#D97706', '#0D9488', '#4F46E5', '#B84A4A', '#475569'];
+  let hash = 0;
+  for (let i = 0; i < symbol.length; i += 1) hash = (hash * 31 + symbol.charCodeAt(i)) >>> 0;
+  return palette[hash % palette.length];
 }
 
 const HYPERLIQUID_LOGO_SYMBOLS = new Set(['LIT', 'ENA', 'TAO', 'VVV', 'GRAM', 'XTEN', 'USELESS']);
 
+function getLogoSymbolCandidates(symbol, provider) {
+  const upper = symbol.trim().toUpperCase();
+  const candidates = [upper];
+  // Normalize Hyperliquid 1000x prefix (e.g., kPEPE -> PEPE) and Binance 1000x prefix (e.g., 1000SATS -> SATS)
+  if (/^k[A-Z]{2,}$/.test(symbol.trim()) && upper.length > 3) {
+    candidates.push(upper.slice(1));
+  }
+  if (/^1000[A-Z0-9]+$/.test(upper) && upper.length > 4) {
+    candidates.push(upper.slice(4));
+  }
+  return [...new Set(candidates)];
+}
+
+function buildCoinLogoUrls(symbol, provider) {
+  const candidates = getLogoSymbolCandidates(symbol, provider);
+  const preferHyperliquid = provider === 'hyperliquid' || HYPERLIQUID_LOGO_SYMBOLS.has(symbol.trim().toUpperCase());
+  const urls = [];
+
+  if (preferHyperliquid) {
+    candidates.forEach((sym) => {
+      urls.push(`https://app.hyperliquid.xyz/coins/${encodeURIComponent(sym)}.svg`);
+    });
+  }
+
+  candidates.forEach((sym) => {
+    const lower = encodeURIComponent(sym.toLowerCase());
+    urls.push(`https://assets.coincap.io/assets/icons/${lower}@2x.png`);
+  });
+
+  candidates.forEach((sym) => {
+    const lower = encodeURIComponent(sym.toLowerCase());
+    urls.push(`https://www.okx.com/cdn/oksupport/asset/currency/icon/${lower}.png`);
+  });
+
+  candidates.forEach((sym) => {
+    const lower = encodeURIComponent(sym.toLowerCase());
+    urls.push(`https://icon.gateimg.com/images/coin_icon/64/${lower}.png`);
+  });
+
+  if (!preferHyperliquid) {
+    candidates.forEach((sym) => {
+      urls.push(`https://app.hyperliquid.xyz/coins/${encodeURIComponent(sym)}.svg`);
+    });
+  }
+
+  return [...new Set(urls)];
+}
+
 function CoinAvatarImage({ symbol, provider }) {
   const [logoIndex, setLogoIndex] = useState(0);
-  const useHyperliquidLogo = provider === 'hyperliquid' || HYPERLIQUID_LOGO_SYMBOLS.has(symbol.toUpperCase());
-  const logoUrls = [
-    ...(useHyperliquidLogo
-      ? [`https://app.hyperliquid.xyz/coins/${encodeURIComponent(symbol.toUpperCase())}.svg`]
-      : []),
-    `https://assets.coincap.io/assets/icons/${encodeURIComponent(symbol.toLowerCase())}@2x.png`,
-  ];
+  const logoUrls = buildCoinLogoUrls(symbol, provider);
 
   if (logoIndex >= logoUrls.length) return symbol.slice(0, 1);
 
@@ -201,6 +247,7 @@ function CoinAvatarImage({ symbol, provider }) {
       aria-hidden="true"
       loading="lazy"
       decoding="async"
+      referrerPolicy="no-referrer"
       onError={() => setLogoIndex((index) => index + 1)}
     />
   );
