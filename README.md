@@ -50,4 +50,6 @@ Watchlist khởi tạo gồm 50 coin có vốn hóa lớn nhất trong các tài
 
 Tab **Watchlist** riêng theo dõi các thị trường NMRUSDT, LIT-USDT, ENAUSDT, TAOUSDT, VVV-USD, GRAMUSDT, XTEN-USD và USELESSUSDT. Giá được làm mới mỗi 30 giây từ Binance Spot/Futures, OKX, Coinbase và Hyperliquid theo sàn của từng thị trường. Danh sách này được cấu hình trong ứng dụng và không thay đổi dữ liệu watchlist Binance trên Supabase.
 
+Các bảng watchlist có cột **Kijun signal (1D)**. Ứng dụng lấy tối đa 35 nến ngày từ sàn tương ứng, bỏ nến chưa đóng và tính Kijun trên 26 nến đã đóng gần nhất: `(đỉnh cao nhất + đáy thấp nhất) / 2`. Đánh dấu `YES` khi đáy nến mới nhất thấp hơn Kijun và giá đóng cửa cao hơn Kijun, theo đúng công thức trong [techical_alert](https://github.com/LiamHaki/techical_alert). Tín hiệu được làm mới mỗi 15 phút, không lưu vào Supabase; dấu `!` nghĩa là API sàn lỗi hoặc chưa đủ dữ liệu nến.
+
 Logo coin được tải theo nhu cầu từ CDN bên ngoài, không lưu vào Supabase. Với coin có logo đã xác minh trên Hyperliquid, giao diện ưu tiên SVG từ Hyperliquid rồi dùng CoinCap làm dự phòng; các coin khác dùng CoinCap. Nếu các nguồn đều thiếu logo, giao diện hiển thị chữ cái đầu.

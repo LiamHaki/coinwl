@@ -27,10 +27,15 @@ import {
 } from 'lucide-react';
 import { seedCoins } from './data/seedCoins';
 import { supabase } from './lib/supabase';
+import { isBullishKijunCross, KIJUN_PERIOD } from './kijun';
 import './styles.css';
 
 const BINANCE_API = 'https://api.binance.com/api/v3';
 const REFRESH_INTERVAL = 30_000;
+const KIJUN_REFRESH_INTERVAL = 15 * 60_000;
+const KIJUN_BATCH_SIZE = 8;
+const DAY_MILLISECONDS = 24 * 60 * 60 * 1000;
+const KIJUN_SIGNAL_DESCRIPTION = 'Nến 1D đã đóng; Kijun = (đỉnh cao nhất + đáy thấp nhất) / 2 của 26 nến. YES khi low < Kijun và close > Kijun. Làm mới mỗi 15 phút.';
 const CUSTOM_MARKETS = [
   { symbol: 'NMR', name: 'Numeraire', instrument: 'NMRUSDT', exchange: 'Binance Perpetual', provider: 'binance-futures' },
   { symbol: 'LIT', name: 'LIT', instrument: 'LIT-USDT', exchange: 'OKX Spot', provider: 'okx' },
@@ -153,6 +158,145 @@ async function fetchMarketPrices(coins) {
   };
 }
 
+function getKijunSignalKey(market) {
+  return `${market.provider}:${market.instrument}`;
+}
+
+function normalizeKijunCandle(high, low, close) {
+  const candle = { high: Number(high), low: Number(low), close: Number(close) };
+  if (!Object.values(candle).every(Number.isFinite)) {
+    throw new Error('Sàn trả về nến ngày không hợp lệ.');
+  }
+  return candle;
+}
+
+async function fetchDailyKijunCandles(market, asOfMs) {
+  if (market.provider === 'binance-spot' || market.provider === 'binance-futures') {
+    const endpoint = market.provider === 'binance-spot'
+      ? `${BINANCE_API}/klines`
+      : 'https://fapi.binance.com/fapi/v1/klines';
+    const candles = await fetchJson(`${endpoint}?${new URLSearchParams({
+      symbol: market.instrument,
+      interval: '1d',
+      limit: '35',
+    })}`);
+    if (!Array.isArray(candles)) throw new Error('Binance trả về dữ liệu nến không hợp lệ.');
+    return candles
+      .filter((candle) => Array.isArray(candle) && Number(candle[6]) < asOfMs)
+      .sort((left, right) => Number(left[0]) - Number(right[0]))
+      .map((candle) => normalizeKijunCandle(candle[2], candle[3], candle[4]));
+  }
+
+  if (market.provider === 'okx') {
+    const result = await fetchJson(`https://www.okx.com/api/v5/market/history-candles?${new URLSearchParams({
+      instId: market.instrument,
+      bar: '1Dutc',
+      limit: '35',
+    })}`);
+    if (result.code !== '0' || !Array.isArray(result.data)) {
+      throw new Error('OKX trả về dữ liệu nến không hợp lệ.');
+    }
+    return result.data
+      .filter((candle) => String(candle[8]) === '1' && Number(candle[0]) + DAY_MILLISECONDS <= asOfMs)
+      .sort((left, right) => Number(left[0]) - Number(right[0]))
+      .map((candle) => normalizeKijunCandle(candle[2], candle[3], candle[4]));
+  }
+
+  if (market.provider === 'coinbase') {
+    const start = new Date(asOfMs - 35 * DAY_MILLISECONDS).toISOString();
+    const end = new Date(asOfMs).toISOString();
+    const candles = await fetchJson(`https://api.exchange.coinbase.com/products/${encodeURIComponent(market.instrument)}/candles?${new URLSearchParams({
+      granularity: '86400',
+      start,
+      end,
+    })}`);
+    if (!Array.isArray(candles)) throw new Error('Coinbase trả về dữ liệu nến không hợp lệ.');
+    return candles
+      .filter((candle) => Number(candle[0]) + DAY_MILLISECONDS / 1000 <= asOfMs / 1000)
+      .sort((left, right) => Number(left[0]) - Number(right[0]))
+      .map((candle) => normalizeKijunCandle(candle[2], candle[1], candle[4]));
+  }
+
+  if (market.provider === 'hyperliquid') {
+    const candles = await fetchJson('https://api.hyperliquid.xyz/info', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'candleSnapshot',
+        req: {
+          coin: market.symbol,
+          interval: '1d',
+          startTime: asOfMs - 35 * DAY_MILLISECONDS,
+          endTime: asOfMs,
+        },
+      }),
+    });
+    if (!Array.isArray(candles)) throw new Error('Hyperliquid trả về dữ liệu nến không hợp lệ.');
+    return candles
+      .filter((candle) => Number(candle.t) + DAY_MILLISECONDS <= asOfMs)
+      .sort((left, right) => Number(left.t) - Number(right.t))
+      .map((candle) => normalizeKijunCandle(candle.h, candle.l, candle.c));
+  }
+
+  throw new Error(`Chưa hỗ trợ nguồn nến cho ${market.exchange}.`);
+}
+
+async function fetchKijunSignal(market, asOfMs) {
+  const candles = await fetchDailyKijunCandles(market, asOfMs);
+  const signal = isBullishKijunCross(candles);
+  if (signal === null) {
+    return { status: 'unavailable', reason: `Chưa có đủ ${KIJUN_PERIOD} nến ngày đã đóng.` };
+  }
+  return { status: signal ? 'yes' : 'no' };
+}
+
+async function fetchKijunSignals(markets, asOfMs) {
+  const signals = {};
+  for (let offset = 0; offset < markets.length; offset += KIJUN_BATCH_SIZE) {
+    const batch = markets.slice(offset, offset + KIJUN_BATCH_SIZE);
+    const results = await Promise.all(batch.map(async (market) => {
+      const key = getKijunSignalKey(market);
+      try {
+        return [key, await fetchKijunSignal(market, asOfMs)];
+      } catch (error) {
+        console.error(`Unable to load daily Kijun signal for ${market.instrument}:`, error);
+        return [key, { status: 'unavailable', reason: 'Không tải được dữ liệu nến 1D từ sàn.' }];
+      }
+    }));
+    Object.assign(signals, Object.fromEntries(results));
+  }
+  return signals;
+}
+
+function KijunSignal({ signal }) {
+  if (!signal || signal.status === 'loading') {
+    return (
+      <span className="kijun-signal kijun-signal-loading" aria-label="Đang tải tín hiệu Kijun 1D" title="Đang tải nến 1D đã đóng">
+        <LoaderCircle size={14} />
+      </span>
+    );
+  }
+  if (signal.status === 'yes') {
+    return (
+      <span className="kijun-signal kijun-signal-positive" aria-label="YES: có tín hiệu Kijun tăng trên nến 1D đã đóng" title="Đáy nến dưới Kijun và giá đóng cửa trên Kijun">
+        <Check size={14} /> YES
+      </span>
+    );
+  }
+  if (signal.status === 'unavailable') {
+    return (
+      <span className="kijun-signal kijun-signal-unavailable" aria-label={signal.reason} title={signal.reason}>
+        !
+      </span>
+    );
+  }
+  return (
+    <span className="kijun-signal kijun-signal-neutral" aria-label="Không có tín hiệu Kijun tăng trên nến 1D đã đóng" title="Không có tín hiệu cắt lên Kijun trên nến 1D đã đóng">
+      —
+    </span>
+  );
+}
+
 function formatPrice(value) {
   if (!Number.isFinite(value)) return '—';
   return new Intl.NumberFormat('en-US', {
@@ -263,6 +407,7 @@ function App() {
   ));
   const [prices, setPrices] = useState({});
   const [customPrices, setCustomPrices] = useState({});
+  const [kijunSignals, setKijunSignals] = useState({});
   const [customLastUpdated, setCustomLastUpdated] = useState(null);
   const [customPriceError, setCustomPriceError] = useState(false);
   const [isRefreshingCustom, setIsRefreshingCustom] = useState(false);
@@ -430,6 +575,10 @@ function App() {
     }))
     : CUSTOM_MARKETS;
   const coins = activeWatchlist?.coins || (supabase ? [] : fallbackCoins);
+  const kijunMarketsKey = coins
+    .map((market) => `${getKijunSignalKey(market)}:${market.symbol}`)
+    .sort()
+    .join('|');
 
   const refreshPrices = useCallback(async () => {
     if (!coins.length || activeTab !== 'market') return;
@@ -476,6 +625,28 @@ function App() {
     const intervalId = window.setInterval(refreshCustomPrices, REFRESH_INTERVAL);
     return () => window.clearInterval(intervalId);
   }, [activeTab, refreshCustomPrices]);
+
+  useEffect(() => {
+    if (!coins.length) return undefined;
+    let active = true;
+    let requestId = 0;
+    const refresh = async () => {
+      const currentRequestId = ++requestId;
+      setKijunSignals(Object.fromEntries(
+        coins.map((market) => [getKijunSignalKey(market), { status: 'loading' }]),
+      ));
+      const nextSignals = await fetchKijunSignals(coins, Date.now());
+      if (active && currentRequestId === requestId) setKijunSignals(nextSignals);
+    };
+
+    refresh();
+    const intervalId = window.setInterval(refresh, KIJUN_REFRESH_INTERVAL);
+    return () => {
+      active = false;
+      requestId += 1;
+      window.clearInterval(intervalId);
+    };
+  }, [kijunMarketsKey]);
 
   useEffect(() => {
     if (modal !== 'add') {
@@ -1037,6 +1208,7 @@ function App() {
                   <th>TÀI SẢN</th>
                   <th><button type="button" className="sort-heading" onClick={() => changeSort('price')}>GIÁ <ChevronDown size={12} /></button></th>
                   <th><button type="button" className="sort-heading" onClick={() => changeSort('change')}>24H <ChevronDown size={12} /></button></th>
+                  <th title={KIJUN_SIGNAL_DESCRIPTION}>KIJUN SIGNAL</th>
                   <th className="range-heading">BIÊN ĐỘ 24H</th>
                   <th><button type="button" className="sort-heading" onClick={() => changeSort('volume')}>KHỐI LƯỢNG 24H <ChevronDown size={12} /></button></th>
                   <th className="chart-heading">BINANCE</th>
@@ -1063,6 +1235,9 @@ function App() {
                           {ticker ? formatPercent(ticker.change) : '—'}
                         </span>
                       </td>
+                      <td className="kijun-cell">
+                        <KijunSignal signal={kijunSignals[getKijunSignalKey(coin)]} />
+                      </td>
                       <td>
                         {ticker ? (
                           <div className="range-cell">
@@ -1088,7 +1263,7 @@ function App() {
                   );
                 })}
                 {!visibleCoins.length && (
-                  <tr><td className="empty-cell" colSpan={isOwner ? 8 : 7}><Search size={18} /> Không tìm thấy coin phù hợp.</td></tr>
+                  <tr><td className="empty-cell" colSpan={isOwner ? 9 : 8}><Search size={18} /> Không tìm thấy coin phù hợp.</td></tr>
                 )}
               </tbody>
             </table>
@@ -1166,6 +1341,7 @@ function App() {
                   <th>TÀI SẢN</th>
                   <th>GIÁ CUỐI</th>
                   <th>24H</th>
+                  <th title={KIJUN_SIGNAL_DESCRIPTION}>KIJUN SIGNAL</th>
                   <th>DOANH SỐ 24H</th>
                   <th>SÀN</th>
                   {isOwner && <th className="action-heading"><span className="sr-only">Thao tác</span></th>}
@@ -1199,6 +1375,9 @@ function App() {
                           {ticker ? formatPercent(ticker.change) : '—'}
                         </span>
                       </td>
+                      <td className="kijun-cell">
+                        <KijunSignal signal={kijunSignals[getKijunSignalKey(market)]} />
+                      </td>
                       <td className="volume-cell">{ticker ? formatCompact(ticker.volume) : <span className="muted-value">—</span>}</td>
                       <td>
                         <a className="market-link" href={marketUrl} target="_blank" rel="noreferrer">
@@ -1216,7 +1395,7 @@ function App() {
                   );
                 })}
                 {!visibleCustomMarkets.length && (
-                  <tr><td className="empty-cell" colSpan={isOwner ? 6 : 5}><Search size={18} /> Không tìm thấy coin phù hợp.</td></tr>
+                  <tr><td className="empty-cell" colSpan={isOwner ? 7 : 6}><Search size={18} /> Không tìm thấy coin phù hợp.</td></tr>
                 )}
               </tbody>
             </table>

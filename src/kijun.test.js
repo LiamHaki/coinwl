@@ -1,0 +1,38 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { isBullishKijunCross, KIJUN_PERIOD } from './kijun.js';
+
+function makeCandle(low = 90, close = 100) {
+  return { high: 110, low, close };
+}
+
+test('detects a bullish cross when the closed candle low is below Kijun and its close is above', () => {
+  const candles = Array.from({ length: KIJUN_PERIOD }, () => makeCandle());
+  candles[candles.length - 1] = makeCandle(99, 101);
+
+  assert.equal(isBullishKijunCross(candles), true);
+});
+
+test('does not signal unless both strict cross conditions are met', () => {
+  const candles = Array.from({ length: KIJUN_PERIOD }, () => makeCandle());
+  candles[candles.length - 1] = makeCandle(100, 101);
+  assert.equal(isBullishKijunCross(candles), false);
+
+  candles[candles.length - 1] = makeCandle(99, 100);
+  assert.equal(isBullishKijunCross(candles), false);
+});
+
+test('requires 26 closed daily candles', () => {
+  assert.equal(
+    isBullishKijunCross(Array.from({ length: KIJUN_PERIOD - 1 }, () => makeCandle())),
+    null,
+  );
+});
+
+test('uses only the most recent 26 candles to calculate Kijun', () => {
+  const candles = Array.from({ length: KIJUN_PERIOD }, () => makeCandle());
+  candles[candles.length - 1] = makeCandle(99, 101);
+  candles.unshift({ high: 10_000, low: 0, close: 1 });
+
+  assert.equal(isBullishKijunCross(candles), true);
+});

@@ -364,7 +364,7 @@ h1 span { color: var(--text-secondary); font-weight: 500; }
 
 .table-scroll { overflow-x: auto; scrollbar-color: var(--border) var(--surface); scrollbar-width: thin; }
 .watchlist-table { width: 100%; min-width: 890px; border-collapse: collapse; text-align: left; }
-.custom-watchlist-table { min-width: 650px; }
+.custom-watchlist-table { min-width: 760px; }
 .watchlist-table thead { background: var(--surface-muted); }
 .watchlist-table th {
   height: 39px;
@@ -424,6 +424,13 @@ h1 span { color: var(--text-secondary); font-weight: 500; }
 :root[data-theme="dark"] .range-track { background: linear-gradient(90deg, var(--red), #555b65 50%, var(--green)); }
 .range-track span { position: absolute; top: -2px; width: 7px; height: 7px; transform: translateX(-50%); border: 1px solid var(--surface); border-radius: 50%; background: var(--text-primary); }
 .volume-cell { color: var(--text-secondary) !important; font-size: 10px !important; font-variant-numeric: tabular-nums; }
+.kijun-cell { min-width: 105px; }
+.kijun-signal { display: inline-flex; align-items: center; gap: 4px; font-size: 10px; font-weight: 650; }
+.kijun-signal-positive { color: #079b63; }
+:root[data-theme="dark"] .kijun-signal-positive { color: #0ecb81; }
+.kijun-signal-neutral, .kijun-signal-loading { color: var(--text-muted); }
+.kijun-signal-unavailable { color: var(--red); cursor: help; font-size: 14px; }
+.kijun-signal-loading svg { animation: spin 1s linear infinite; }
 .market-link { display: inline-flex; align-items: center; gap: 5px; color: var(--text-secondary); text-decoration: none; font-size: 10px; }
 .market-link:hover { color: #a17b00; }
 :root[data-theme="dark"] .market-link:hover { color: var(--accent); }
