@@ -1,5 +1,15 @@
 export const KIJUN_PERIOD = 26;
 
+export function getKijunSignalKey(market) {
+  return `${market.provider}:${market.instrument}`;
+}
+
+export function countKijunSignals(markets, signals) {
+  return markets.filter((market) => (
+    signals[getKijunSignalKey(market)]?.status === 'yes'
+  )).length;
+}
+
 export function isBullishKijunCross(candles) {
   if (candles.length < KIJUN_PERIOD) return null;
 

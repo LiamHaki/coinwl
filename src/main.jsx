@@ -27,7 +27,12 @@ import {
 } from 'lucide-react';
 import { seedCoins } from './data/seedCoins';
 import { supabase } from './lib/supabase';
-import { isBullishKijunCross, KIJUN_PERIOD } from './kijun';
+import {
+  countKijunSignals,
+  getKijunSignalKey,
+  isBullishKijunCross,
+  KIJUN_PERIOD,
+} from './kijun';
 import './styles.css';
 
 const BINANCE_API = 'https://api.binance.com/api/v3';
@@ -156,10 +161,6 @@ async function fetchMarketPrices(coins) {
     prices: Object.fromEntries([...spotResults, ...otherResults.filter(([, ticker]) => ticker)]),
     hasFailures: otherResults.some(([, ticker]) => !ticker),
   };
-}
-
-function getKijunSignalKey(market) {
-  return `${market.provider}:${market.instrument}`;
 }
 
 function normalizeKijunCandle(open, high, low, close) {
@@ -732,6 +733,14 @@ function App() {
     [coins, customPrices],
   );
   const activeCoinCount = coins.length;
+  const kijunSignalCount = countKijunSignals(coins, kijunSignals);
+  const kijunUnavailableCount = coins.filter(
+    (market) => kijunSignals[getKijunSignalKey(market)]?.status === 'unavailable',
+  ).length;
+  const isLoadingKijunSignals = coins.length > 0 && coins.some((market) => {
+    const status = kijunSignals[getKijunSignalKey(market)]?.status;
+    return !status || status === 'loading';
+  });
   const activeGainers = activeTab === 'watchlist' ? customGainers : gainers;
   const activeLosers = activeTab === 'watchlist' ? customLosers : losers;
   const activeLastUpdated = activeTab === 'watchlist' ? customLastUpdated : lastUpdated;
@@ -1126,6 +1135,23 @@ function App() {
             <div className="stat-top"><span className="stat-label">ĐANG GIẢM</span><span className="stat-icon stat-icon-red"><ArrowDownRight size={17} /></span></div>
             <div className="stat-value stat-value-red">{activeLosers.toString().padStart(2, '0')}<span className="stat-unit"> assets</span></div>
             <div className="stat-foot"><span className="stat-foot-dot dot-red" /> Biến động 24 giờ</div>
+          </article>
+          <article className="stat-card">
+            <div className="stat-top"><span className="stat-label">TÍN HIỆU KIJUN</span><span className="stat-icon stat-icon-green"><Check size={16} /></span></div>
+            <div className={`stat-value ${kijunSignalCount ? 'stat-value-green' : ''}`}>
+              {isLoadingKijunSignals ? '…' : kijunSignalCount.toString().padStart(2, '0')}
+              <span className="stat-unit"> signals</span>
+            </div>
+            <div className="stat-foot" aria-live="polite">
+              <span className={`stat-foot-dot ${isLoadingKijunSignals ? 'dot-loading' : kijunUnavailableCount ? 'dot-red' : 'dot-green'}`} />
+              {isLoadingKijunSignals
+                ? 'Đang kiểm tra nến 1D'
+                : kijunUnavailableCount
+                  ? `${kijunUnavailableCount} coin chưa có dữ liệu`
+                  : coins.length
+                    ? 'Nến 1D đã đóng'
+                    : 'Watchlist trống'}
+            </div>
           </article>
           <article className="stat-card stat-card-update">
             <div className="stat-top"><span className="stat-label">CẬP NHẬT GẦN NHẤT</span><span className="stat-icon"><RefreshCw size={15} /></span></div>

@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isBullishKijunCross, KIJUN_PERIOD } from './kijun.js';
+import {
+  countKijunSignals,
+  isBullishKijunCross,
+  KIJUN_PERIOD,
+} from './kijun.js';
 
 function makeCandle(low = 90, close = 100, open = 100) {
   return { high: 110, low, close, open };
@@ -44,4 +48,18 @@ test('uses only the most recent 26 candles to calculate Kijun', () => {
   candles.unshift({ high: 10_000, low: 0, close: 1, open: 1 });
 
   assert.equal(isBullishKijunCross(candles), true);
+});
+
+test('counts only confirmed signals belonging to the active watchlist', () => {
+  const markets = [
+    { provider: 'binance-spot', instrument: 'BTCUSDT' },
+    { provider: 'binance-spot', instrument: 'ETHUSDT' },
+  ];
+  const signals = {
+    'binance-spot:BTCUSDT': { status: 'yes' },
+    'binance-spot:ETHUSDT': { status: 'unavailable' },
+    'okx:BTC-USDT': { status: 'yes' },
+  };
+
+  assert.equal(countKijunSignals(markets, signals), 1);
 });
