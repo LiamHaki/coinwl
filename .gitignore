@@ -3,4 +3,5 @@ dist/
 .env
 .env.*
 !.env.example
+.kijun-secrets.json
 pnpm-debug.log*

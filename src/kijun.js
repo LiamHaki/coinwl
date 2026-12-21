@@ -10,14 +10,20 @@ export function countKijunSignals(markets, signals) {
   )).length;
 }
 
-export function isBullishKijunCross(candles) {
+export function calculateKijun(candles) {
   if (candles.length < KIJUN_PERIOD) return null;
 
   const recentCandles = candles.slice(-KIJUN_PERIOD);
   const highestHigh = Math.max(...recentCandles.map((candle) => candle.high));
   const lowestLow = Math.min(...recentCandles.map((candle) => candle.low));
-  const kijun = (highestHigh + lowestLow) / 2;
-  const latestCandle = recentCandles[recentCandles.length - 1];
+  return (highestHigh + lowestLow) / 2;
+}
+
+export function isBullishKijunCross(candles) {
+  const kijun = calculateKijun(candles);
+  if (kijun === null) return null;
+
+  const latestCandle = candles[candles.length - 1];
 
   return latestCandle.low < kijun
     && latestCandle.close > kijun

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  calculateKijun,
   countKijunSignals,
   isBullishKijunCross,
   KIJUN_PERIOD,
@@ -36,8 +37,13 @@ test('requires the latest candle to be green, not red or a doji', () => {
 });
 
 test('requires 26 closed daily candles', () => {
+  const candles = Array.from({ length: KIJUN_PERIOD - 1 }, () => makeCandle());
   assert.equal(
-    isBullishKijunCross(Array.from({ length: KIJUN_PERIOD - 1 }, () => makeCandle())),
+    calculateKijun(candles),
+    null,
+  );
+  assert.equal(
+    isBullishKijunCross(candles),
     null,
   );
 });
