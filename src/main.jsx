@@ -14,6 +14,7 @@ import {
   LogIn,
   LogOut,
   Moon,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
@@ -123,6 +124,35 @@ async function fetchCustomMarketPrice(market) {
   );
 }
 
+async function fetchMarketPrices(coins) {
+  const spotCoins = coins.filter((coin) => coin.provider === 'binance-spot');
+  const otherCoins = coins.filter((coin) => coin.provider !== 'binance-spot');
+  const spotPricesPromise = spotCoins.length
+    ? fetchJson(`${BINANCE_API}/ticker/24hr?${new URLSearchParams({
+      symbols: JSON.stringify(spotCoins.map((coin) => coin.instrument)),
+    })}`).then((tickers) => tickers.map((ticker) => [ticker.symbol, normalizeTicker(
+      ticker.lastPrice,
+      ticker.priceChangePercent,
+      ticker.highPrice,
+      ticker.lowPrice,
+      ticker.quoteVolume,
+    )]))
+    : Promise.resolve([]);
+  const otherPricesPromise = Promise.all(otherCoins.map(async (coin) => {
+    try {
+      return [coin.instrument, await fetchCustomMarketPrice(coin)];
+    } catch (error) {
+      console.error(`Unable to refresh ${coin.exchange} ticker for ${coin.instrument}:`, error);
+      return [coin.instrument, null];
+    }
+  }));
+  const [spotResults, otherResults] = await Promise.all([spotPricesPromise, otherPricesPromise]);
+  return {
+    prices: Object.fromEntries([...spotResults, ...otherResults.filter(([, ticker]) => ticker)]),
+    hasFailures: otherResults.some(([, ticker]) => !ticker),
+  };
+}
+
 function formatPrice(value) {
   if (!Number.isFinite(value)) return '—';
   return new Intl.NumberFormat('en-US', {
@@ -197,7 +227,9 @@ function Modal({ title, eyebrow, onClose, children, className = '' }) {
 }
 
 function App() {
-  const [coins, setCoins] = useState(supabase ? [] : seedCoins);
+  const [watchlists, setWatchlists] = useState([]);
+  const [activeMarketWatchlistId, setActiveMarketWatchlistId] = useState('');
+  const [activeMultiWatchlistId, setActiveMultiWatchlistId] = useState('');
   const [activeTab, setActiveTab] = useState('watchlist');
   const [theme, setTheme] = useState(() => (
     window.localStorage.getItem('coinwatch-theme') === 'dark' ? 'dark' : 'light'
@@ -228,6 +260,9 @@ function App() {
   const [isLoadingMarkets, setIsLoadingMarkets] = useState(false);
   const [isSavingCoin, setIsSavingCoin] = useState(false);
   const [coinError, setCoinError] = useState('');
+  const [watchlistName, setWatchlistName] = useState('');
+  const [watchlistError, setWatchlistError] = useState('');
+  const [isSavingWatchlist, setIsSavingWatchlist] = useState(false);
   const [copied, setCopied] = useState(false);
   const [toast, setToast] = useState('');
   const exchangeInfoRef = useRef(null);
@@ -246,18 +281,47 @@ function App() {
 
   const loadWatchlist = useCallback(async () => {
     if (!supabase) return;
-    const { data, error } = await supabase
-      .from('watchlist')
-      .select('symbol, name, binance_symbol, market_cap_rank, position')
+    const { data: lists, error: listsError } = await supabase
+      .from('watchlists')
+      .select('id, name, position, market_type')
       .order('position', { ascending: true });
 
-    if (error) {
+    if (listsError) {
+      console.error('Unable to load watchlists:', listsError);
       setDataError('Không tải được watchlist từ Supabase. Kiểm tra cấu hình và chạy migration theo README.');
       return;
     }
 
+    const listIds = (lists || []).map((list) => list.id);
+    let entries = [];
+    if (listIds.length) {
+      const { data, error } = await supabase
+        .from('watchlist_coins')
+        .select('watchlist_id, symbol, name, instrument, provider, exchange, market_cap_rank, position')
+        .in('watchlist_id', listIds)
+        .order('position', { ascending: true });
+      if (error) {
+        console.error('Unable to load watchlist coins:', error);
+        setDataError('Không tải được coin trong watchlist. Kiểm tra migration và quyền truy cập.');
+        return;
+      }
+      entries = data || [];
+    }
+
+    const nextWatchlists = (lists || []).map((list) => ({
+      ...list,
+      coins: entries.filter((coin) => coin.watchlist_id === list.id),
+    }));
     setDataError('');
-    setCoins(data || []);
+    setWatchlists(nextWatchlists);
+    const spotLists = nextWatchlists.filter((list) => list.market_type === 'binance-spot');
+    const multiExchangeLists = nextWatchlists.filter((list) => list.market_type === 'multi-exchange');
+    setActiveMarketWatchlistId((current) => (
+      spotLists.some((list) => list.id === current) ? current : spotLists[0]?.id || ''
+    ));
+    setActiveMultiWatchlistId((current) => (
+      multiExchangeLists.some((list) => list.id === current) ? current : multiExchangeLists[0]?.id || ''
+    ));
   }, []);
 
   useEffect(() => {
@@ -300,22 +364,26 @@ function App() {
     };
   }, [loadWatchlist]);
 
+  const marketWatchlists = watchlists.filter((list) => list.market_type === 'binance-spot');
+  const multiExchangeWatchlists = watchlists.filter((list) => list.market_type === 'multi-exchange');
+  const activeWatchlist = activeTab === 'market'
+    ? marketWatchlists.find((list) => list.id === activeMarketWatchlistId) || marketWatchlists[0] || null
+    : multiExchangeWatchlists.find((list) => list.id === activeMultiWatchlistId) || multiExchangeWatchlists[0] || null;
+  const fallbackCoins = activeTab === 'market'
+    ? seedCoins.map((coin) => ({
+      ...coin,
+      instrument: coin.binance_symbol,
+      provider: 'binance-spot',
+      exchange: 'Binance Spot',
+    }))
+    : CUSTOM_MARKETS;
+  const coins = activeWatchlist?.coins || (supabase ? [] : fallbackCoins);
+
   const refreshPrices = useCallback(async () => {
-    if (!coins.length) return;
+    if (!coins.length || activeTab !== 'market') return;
     setIsRefreshing(true);
     try {
-      const symbols = coins.map((coin) => coin.binance_symbol);
-      const query = new URLSearchParams({ symbols: JSON.stringify(symbols) });
-      const response = await fetch(`${BINANCE_API}/ticker/24hr?${query}`);
-      if (!response.ok) throw new Error(`Binance trả về HTTP ${response.status}`);
-      const tickers = await response.json();
-      const nextPrices = Object.fromEntries(tickers.map((ticker) => [ticker.symbol, {
-        price: Number(ticker.lastPrice),
-        change: Number(ticker.priceChangePercent),
-        high: Number(ticker.highPrice),
-        low: Number(ticker.lowPrice),
-        volume: Number(ticker.quoteVolume),
-      }]));
+      const { prices: nextPrices } = await fetchMarketPrices(coins);
       setPrices(nextPrices);
       setLastUpdated(new Date());
       setPriceError('');
@@ -325,31 +393,30 @@ function App() {
     } finally {
       setIsRefreshing(false);
     }
-  }, [coins]);
+  }, [activeTab, coins]);
 
   const refreshCustomPrices = useCallback(async () => {
+    if (!coins.length || activeTab !== 'watchlist') return;
     setIsRefreshingCustom(true);
-    const results = await Promise.all(CUSTOM_MARKETS.map(async (market) => {
-      try {
-        return [market.instrument, await fetchCustomMarketPrice(market)];
-      } catch (error) {
-        console.error(`Unable to refresh ${market.exchange} ticker for ${market.instrument}:`, error);
-        return [market.instrument, null];
-      }
-    }));
-    const nextPrices = Object.fromEntries(results.filter(([, ticker]) => ticker));
-    setCustomPrices((current) => ({ ...current, ...nextPrices }));
-    setCustomPriceError(results.some(([, ticker]) => !ticker));
-    setCustomLastUpdated(new Date());
-    setIsRefreshingCustom(false);
-  }, []);
+    try {
+      const { prices: nextPrices, hasFailures } = await fetchMarketPrices(coins);
+      setCustomPrices(nextPrices);
+      setCustomPriceError(hasFailures);
+      setCustomLastUpdated(new Date());
+    } catch (error) {
+      console.error('Unable to refresh multi-exchange watchlist prices:', error);
+      setCustomPriceError(true);
+    } finally {
+      setIsRefreshingCustom(false);
+    }
+  }, [activeTab, coins]);
 
   useEffect(() => {
-    if (!coins.length) return undefined;
+    if (activeTab !== 'market' || !coins.length) return undefined;
     refreshPrices();
     const intervalId = window.setInterval(refreshPrices, REFRESH_INTERVAL);
     return () => window.clearInterval(intervalId);
-  }, [coins, refreshPrices]);
+  }, [activeTab, coins, refreshPrices]);
 
   useEffect(() => {
     if (activeTab !== 'watchlist') return undefined;
@@ -381,7 +448,9 @@ function App() {
             && pair.quoteAsset === 'USDT')
           .map((pair) => ({
             symbol: pair.baseAsset,
-            binance_symbol: pair.symbol,
+            instrument: pair.symbol,
+            provider: 'binance-spot',
+            exchange: 'Binance Spot',
           }))
           .sort((a, b) => a.symbol.localeCompare(b.symbol));
         exchangeInfoRef.current = available;
@@ -408,8 +477,8 @@ function App() {
         let comparison = 0;
         if (sortBy === 'price' || sortBy === 'change' || sortBy === 'volume') {
           const field = { price: 'price', change: 'change', volume: 'volume' }[sortBy];
-          comparison = (prices[left.binance_symbol]?.[field] ?? -Infinity)
-            - (prices[right.binance_symbol]?.[field] ?? -Infinity);
+          comparison = (prices[left.instrument]?.[field] ?? -Infinity)
+            - (prices[right.instrument]?.[field] ?? -Infinity);
         } else {
           comparison = (left.market_cap_rank ?? Number.MAX_SAFE_INTEGER)
             - (right.market_cap_rank ?? Number.MAX_SAFE_INTEGER);
@@ -419,45 +488,52 @@ function App() {
   }, [coins, prices, search, sortBy, sortDirection]);
 
   const gainers = useMemo(
-    () => coins.filter((coin) => (prices[coin.binance_symbol]?.change ?? 0) > 0).length,
+    () => coins.filter((coin) => (prices[coin.instrument]?.change ?? 0) > 0).length,
     [coins, prices],
   );
   const losers = useMemo(
-    () => coins.filter((coin) => (prices[coin.binance_symbol]?.change ?? 0) < 0).length,
+    () => coins.filter((coin) => (prices[coin.instrument]?.change ?? 0) < 0).length,
     [coins, prices],
   );
   const customGainers = useMemo(
-    () => CUSTOM_MARKETS.filter((market) => (customPrices[market.instrument]?.change ?? 0) > 0).length,
-    [customPrices],
+    () => coins.filter((coin) => (customPrices[coin.instrument]?.change ?? 0) > 0).length,
+    [coins, customPrices],
   );
   const customLosers = useMemo(
-    () => CUSTOM_MARKETS.filter((market) => (customPrices[market.instrument]?.change ?? 0) < 0).length,
-    [customPrices],
+    () => coins.filter((coin) => (customPrices[coin.instrument]?.change ?? 0) < 0).length,
+    [coins, customPrices],
   );
-  const activeCoinCount = activeTab === 'watchlist' ? CUSTOM_MARKETS.length : coins.length;
+  const activeCoinCount = coins.length;
   const activeGainers = activeTab === 'watchlist' ? customGainers : gainers;
   const activeLosers = activeTab === 'watchlist' ? customLosers : losers;
   const activeLastUpdated = activeTab === 'watchlist' ? customLastUpdated : lastUpdated;
   const isActiveRefreshing = activeTab === 'watchlist' ? isRefreshingCustom : isRefreshing;
   const visibleCustomMarkets = useMemo(() => {
     const normalizedSearch = search.trim().toLowerCase();
-    return CUSTOM_MARKETS.filter((market) => !normalizedSearch
+    return coins.filter((market) => !normalizedSearch
       || market.name.toLowerCase().includes(normalizedSearch)
       || market.symbol.toLowerCase().includes(normalizedSearch)
       || market.instrument.toLowerCase().includes(normalizedSearch)
       || market.exchange.toLowerCase().includes(normalizedSearch));
-  }, [search]);
+  }, [coins, search]);
 
   const filteredMarkets = useMemo(() => {
     const query = marketSearch.trim().toLowerCase();
-    const existing = new Set(coins.map((coin) => coin.binance_symbol));
-    return markets
-      .filter((market) => !existing.has(market.binance_symbol)
+    const existing = new Set(coins.map((coin) => coin.instrument));
+    const availableMarkets = activeWatchlist?.market_type === 'multi-exchange'
+      ? [...markets, ...CUSTOM_MARKETS]
+      : markets;
+    return availableMarkets
+      .filter((market, index, list) => (
+        list.findIndex((item) => item.instrument === market.instrument) === index
+      ))
+      .filter((market) => !existing.has(market.instrument)
         && (!query
           || market.symbol.toLowerCase().includes(query)
-          || market.binance_symbol.toLowerCase().includes(query)))
+          || market.instrument.toLowerCase().includes(query)
+          || market.exchange.toLowerCase().includes(query)))
       .slice(0, 7);
-  }, [coins, marketSearch, markets]);
+  }, [activeWatchlist, coins, marketSearch, markets]);
 
   const changeSort = (field) => {
     if (sortBy === field) {
@@ -500,20 +576,108 @@ function App() {
     setModal('add');
   };
 
+  const openWatchlistModal = (action) => {
+    setWatchlistError('');
+    setWatchlistName(action === 'rename' ? activeWatchlist?.name || '' : '');
+    setModal(action === 'rename' ? 'rename-watchlist' : 'create-watchlist');
+  };
+
+  const handleCreateWatchlist = async (event) => {
+    event.preventDefault();
+    const name = watchlistName.trim();
+    if (!supabase || !isOwner || !name) return;
+    const marketType = activeTab === 'market' ? 'binance-spot' : 'multi-exchange';
+    const categoryLists = watchlists.filter((list) => list.market_type === marketType);
+    setIsSavingWatchlist(true);
+    setWatchlistError('');
+    const { data, error } = await supabase
+      .from('watchlists')
+      .insert({ name, position: categoryLists.length + 1, market_type: marketType })
+      .select('id, name, position, market_type')
+      .single();
+    setIsSavingWatchlist(false);
+    if (error) {
+      console.error('Unable to create watchlist:', error);
+      setWatchlistError('Không thể tạo watchlist. Kiểm tra quyền quản lý và thử lại.');
+      return;
+    }
+
+    setWatchlists((current) => [...current, { ...data, coins: [] }]);
+    if (marketType === 'binance-spot') setActiveMarketWatchlistId(data.id);
+    else setActiveMultiWatchlistId(data.id);
+    setSearch('');
+    setModal('');
+    showToast(`Đã tạo watchlist “${data.name}”.`);
+  };
+
+  const handleRenameWatchlist = async (event) => {
+    event.preventDefault();
+    const name = watchlistName.trim();
+    if (!supabase || !isOwner || !activeWatchlist || !name) return;
+    setIsSavingWatchlist(true);
+    setWatchlistError('');
+    const { error } = await supabase
+      .from('watchlists')
+      .update({ name })
+      .eq('id', activeWatchlist.id);
+    setIsSavingWatchlist(false);
+    if (error) {
+      console.error('Unable to rename watchlist:', error);
+      setWatchlistError('Không thể đổi tên watchlist. Kiểm tra quyền quản lý và thử lại.');
+      return;
+    }
+
+    setWatchlists((current) => current.map((list) => (
+      list.id === activeWatchlist.id ? { ...list, name } : list
+    )));
+    setModal('');
+    showToast(`Đã đổi tên watchlist thành “${name}”.`);
+  };
+
+  const handleDeleteWatchlist = async () => {
+    if (!supabase || !isOwner || !activeWatchlist) return;
+    const categoryLists = watchlists.filter((list) => list.market_type === activeWatchlist.market_type);
+    if (categoryLists.length === 1) {
+      showToast('Hãy tạo watchlist khác trước khi xóa danh sách cuối cùng của loại này.');
+      return;
+    }
+    if (!window.confirm(`Xóa watchlist “${activeWatchlist.name}” và toàn bộ coin bên trong?`)) return;
+
+    const { error } = await supabase
+      .from('watchlists')
+      .delete()
+      .eq('id', activeWatchlist.id);
+    if (error) {
+      console.error('Unable to delete watchlist:', error);
+      showToast('Không thể xóa watchlist. Hãy thử lại.');
+      return;
+    }
+
+    const remaining = categoryLists.filter((list) => list.id !== activeWatchlist.id);
+    setWatchlists((current) => current.filter((list) => list.id !== activeWatchlist.id));
+    if (activeWatchlist.market_type === 'binance-spot') setActiveMarketWatchlistId(remaining[0]?.id || '');
+    else setActiveMultiWatchlistId(remaining[0]?.id || '');
+    showToast(`Đã xóa watchlist “${activeWatchlist.name}”.`);
+  };
+
   const handleAddCoin = async (event) => {
     event.preventDefault();
-    if (!supabase || !isOwner || !selectedMarket) return;
+    if (!supabase || !isOwner || !activeWatchlist || !selectedMarket) return;
     setIsSavingCoin(true);
     setCoinError('');
 
     const newCoin = {
       symbol: selectedMarket.symbol,
       name: marketName.trim() || selectedMarket.symbol,
-      binance_symbol: selectedMarket.binance_symbol,
+      instrument: selectedMarket.instrument,
+      provider: selectedMarket.provider,
+      exchange: selectedMarket.exchange,
       market_cap_rank: null,
       position: coins.reduce((max, coin) => Math.max(max, coin.position ?? 0), 0) + 1,
     };
-    const { error } = await supabase.from('watchlist').insert(newCoin);
+    const { error } = await supabase
+      .from('watchlist_coins')
+      .insert({ ...newCoin, watchlist_id: activeWatchlist.id });
     setIsSavingCoin(false);
     if (error) {
       console.error('Unable to add coin to the watchlist:', error);
@@ -523,20 +687,32 @@ function App() {
       return;
     }
 
-    setCoins((current) => [...current, newCoin]);
+    setWatchlists((current) => current.map((list) => (
+      list.id === activeWatchlist.id
+        ? { ...list, coins: [...list.coins, newCoin] }
+        : list
+    )));
     setModal('');
     showToast(`${newCoin.symbol} đã được thêm vào watchlist.`);
   };
 
   const handleRemoveCoin = async (coin) => {
-    if (!supabase || !isOwner) return;
-    const { error } = await supabase.from('watchlist').delete().eq('symbol', coin.symbol);
+    if (!supabase || !isOwner || !activeWatchlist) return;
+    const { error } = await supabase
+      .from('watchlist_coins')
+      .delete()
+      .eq('watchlist_id', activeWatchlist.id)
+      .eq('symbol', coin.symbol);
     if (error) {
       console.error('Unable to remove coin from the watchlist:', error);
       showToast('Không thể xóa coin. Hãy thử lại.');
       return;
     }
-    setCoins((current) => current.filter((item) => item.symbol !== coin.symbol));
+    setWatchlists((current) => current.map((list) => (
+      list.id === activeWatchlist.id
+        ? { ...list, coins: list.coins.filter((item) => item.symbol !== coin.symbol) }
+        : list
+    )));
     showToast(`${coin.symbol} đã được xóa.`);
   };
 
@@ -634,7 +810,12 @@ function App() {
               </button>
             )}
             {isOwner && (
-              <button className="button button-primary" type="button" onClick={openAddModal}>
+              <button className="button button-primary" type="button" onClick={() => openWatchlistModal('create')}>
+                <Plus size={17} /><span>Tạo watchlist</span>
+              </button>
+            )}
+            {isOwner && (
+              <button className="button button-secondary" type="button" onClick={openAddModal}>
                 <Plus size={17} /><span>Thêm coin</span>
               </button>
             )}
@@ -695,10 +876,43 @@ function App() {
         {activeTab === 'market' ? <section className="watchlist-panel" id="market-list">
           <div className="panel-heading">
             <div>
-              <div className="panel-title-row"><h2>Watchlist</h2><span className="count-badge">{coins.length}</span></div>
-              <p>Top 50 theo vốn hóa có cặp USDT Spot trên Binance · mẫu 20/12/2026</p>
+              <div className="panel-title-row"><h2>{activeWatchlist?.name || 'Watchlist'}</h2><span className="count-badge">{coins.length}</span></div>
+              <p>{activeWatchlist ? 'Danh sách coin Binance Spot của bạn.' : 'Top 50 theo vốn hóa có cặp USDT Spot trên Binance · mẫu 20/12/2026'}</p>
             </div>
             <div className="panel-tools">
+              {supabase && (
+                <select
+                  className="watchlist-select"
+                  aria-label="Chọn watchlist"
+                  value={activeWatchlist?.id || ''}
+                  onChange={(event) => {
+                    if (activeTab === 'market') setActiveMarketWatchlistId(event.target.value);
+                    else setActiveMultiWatchlistId(event.target.value);
+                    setSearch('');
+                  }}
+                  disabled={!activeWatchlist}
+                >
+                  {(activeTab === 'market' ? marketWatchlists : multiExchangeWatchlists)
+                    .map((list) => <option key={list.id} value={list.id}>{list.name}</option>)}
+                </select>
+              )}
+              {isOwner && activeWatchlist && (
+                <>
+                  <button className="icon-button" type="button" title="Đổi tên watchlist" aria-label="Đổi tên watchlist" onClick={() => openWatchlistModal('rename')}>
+                    <Pencil size={15} />
+                  </button>
+                  <button
+                    className="icon-button"
+                    type="button"
+                    title="Xóa watchlist"
+                    aria-label="Xóa watchlist"
+                    onClick={handleDeleteWatchlist}
+                    disabled={(activeWatchlist.market_type === 'binance-spot' ? marketWatchlists : multiExchangeWatchlists).length <= 1}
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                </>
+              )}
               <label className="search-box">
                 <Search size={16} />
                 <input
@@ -742,7 +956,7 @@ function App() {
               </thead>
               <tbody>
                 {visibleCoins.map((coin) => {
-                  const ticker = prices[coin.binance_symbol];
+                  const ticker = prices[coin.instrument];
                   const isPositive = (ticker?.change ?? 0) >= 0;
                   return (
                     <tr key={coin.symbol}>
@@ -797,10 +1011,41 @@ function App() {
         </section> : <section className="watchlist-panel" id="watchlist">
           <div className="panel-heading">
             <div>
-              <div className="panel-title-row"><h2>Watchlist</h2><span className="count-badge">{CUSTOM_MARKETS.length}</span></div>
+              <div className="panel-title-row"><h2>{activeWatchlist?.name || 'Watchlist'}</h2><span className="count-badge">{coins.length}</span></div>
               <p>Giá và biến động 24 giờ từ sàn giao dịch của từng thị trường.</p>
             </div>
             <div className="panel-tools">
+              {supabase && (
+                <select
+                  className="watchlist-select"
+                  aria-label="Chọn watchlist"
+                  value={activeWatchlist?.id || ''}
+                  onChange={(event) => {
+                    setActiveMultiWatchlistId(event.target.value);
+                    setSearch('');
+                  }}
+                  disabled={!activeWatchlist}
+                >
+                  {multiExchangeWatchlists.map((list) => <option key={list.id} value={list.id}>{list.name}</option>)}
+                </select>
+              )}
+              {isOwner && activeWatchlist && (
+                <>
+                  <button className="icon-button" type="button" title="Đổi tên watchlist" aria-label="Đổi tên watchlist" onClick={() => openWatchlistModal('rename')}>
+                    <Pencil size={15} />
+                  </button>
+                  <button
+                    className="icon-button"
+                    type="button"
+                    title="Xóa watchlist"
+                    aria-label="Xóa watchlist"
+                    onClick={handleDeleteWatchlist}
+                    disabled={multiExchangeWatchlists.length <= 1}
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                </>
+              )}
               <label className="search-box">
                 <Search size={16} />
                 <input
@@ -833,6 +1078,7 @@ function App() {
                   <th>24H</th>
                   <th>DOANH SỐ 24H</th>
                   <th>SÀN</th>
+                  {isOwner && <th className="action-heading"><span className="sr-only">Thao tác</span></th>}
                 </tr>
               </thead>
               <tbody>
@@ -869,17 +1115,24 @@ function App() {
                           {market.exchange} <ExternalLink size={12} />
                         </a>
                       </td>
+                      {isOwner && (
+                        <td className="action-cell">
+                          <button className="row-action" type="button" title={`Xóa ${market.symbol}`} aria-label={`Xóa ${market.symbol}`} onClick={() => handleRemoveCoin(market)}>
+                            <Trash2 size={15} />
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   );
                 })}
                 {!visibleCustomMarkets.length && (
-                  <tr><td className="empty-cell" colSpan={5}><Search size={18} /> Không tìm thấy coin phù hợp.</td></tr>
+                  <tr><td className="empty-cell" colSpan={isOwner ? 6 : 5}><Search size={18} /> Không tìm thấy coin phù hợp.</td></tr>
                 )}
               </tbody>
             </table>
           </div>
           <div className="table-footer">
-            <span>Hiển thị <strong>{visibleCustomMarkets.length}</strong> / {CUSTOM_MARKETS.length} tài sản</span>
+            <span>Hiển thị <strong>{visibleCustomMarkets.length}</strong> / {coins.length} tài sản</span>
             <span className="footer-source"><span className="status-dot" /> Nguồn giá <strong>API của từng sàn</strong></span>
           </div>
         </section>}
@@ -893,7 +1146,7 @@ function App() {
       {modal === 'login' && (
         <Modal title="Đăng nhập quản lý" eyebrow="CHỈ DÀNH CHO CHỦ SỞ HỮU" onClose={() => setModal('')}>
           <form className="modal-form" onSubmit={handleLogin}>
-            <p className="modal-description">Đăng nhập bằng tài khoản chủ sở hữu đã được tạo trong Supabase. Người xem không cần đăng nhập.</p>
+            <p className="modal-description">Đăng nhập bằng email và mật khẩu tài khoản chủ sở hữu đã tạo trong Supabase. Người xem không cần đăng nhập.</p>
             <label className="field-label" htmlFor="login-email">Email</label>
             <input id="login-email" className="form-input" type="email" autoComplete="email" required value={loginEmail} onChange={(event) => setLoginEmail(event.target.value)} placeholder="you@example.com" />
             <label className="field-label" htmlFor="login-password">Mật khẩu</label>
@@ -908,10 +1161,62 @@ function App() {
         </Modal>
       )}
 
+      {(modal === 'create-watchlist' || modal === 'rename-watchlist') && (
+        <Modal
+          title={modal === 'create-watchlist' ? 'Tạo watchlist mới' : 'Đổi tên watchlist'}
+          eyebrow={activeTab === 'market' ? 'BINANCE SPOT · USDT' : 'ĐA SÀN'}
+          onClose={() => setModal('')}
+        >
+          <form
+            className="modal-form"
+            onSubmit={modal === 'create-watchlist' ? handleCreateWatchlist : handleRenameWatchlist}
+          >
+            <p className="modal-description">
+              {activeTab === 'market'
+                ? 'Danh sách này gồm các coin Binance Spot.'
+                : 'Danh sách này có thể chứa thị trường từ Binance, OKX, Coinbase và Hyperliquid.'}
+              {' '}Chỉ tài khoản chủ sở hữu mới có quyền quản lý.
+            </p>
+            <label className="field-label" htmlFor="watchlist-name">Tên watchlist</label>
+            <input
+              id="watchlist-name"
+              className="form-input"
+              type="text"
+              maxLength={60}
+              required
+              autoFocus
+              value={watchlistName}
+              onChange={(event) => {
+                setWatchlistName(event.target.value);
+                setWatchlistError('');
+              }}
+              placeholder="Ví dụ: Coin cần theo dõi"
+            />
+            {watchlistError && <p className="form-error">{watchlistError}</p>}
+            <button className="button button-primary modal-submit" type="submit" disabled={isSavingWatchlist || !watchlistName.trim()}>
+              {isSavingWatchlist ? <LoaderCircle className="is-spinning" size={16} /> : <Check size={16} />}
+              {isSavingWatchlist
+                ? 'Đang lưu...'
+                : modal === 'create-watchlist' ? 'Tạo watchlist' : 'Lưu tên'}
+            </button>
+          </form>
+        </Modal>
+      )}
+
       {modal === 'add' && (
-        <Modal title="Thêm tài sản" eyebrow="BINANCE SPOT · USDT" onClose={() => setModal('')} className="add-modal">
+        <Modal
+          title="Thêm tài sản"
+          eyebrow={activeWatchlist?.market_type === 'multi-exchange' ? 'ĐA SÀN' : 'BINANCE SPOT · USDT'}
+          onClose={() => setModal('')}
+          className="add-modal"
+        >
           <form className="modal-form" onSubmit={handleAddCoin}>
-            <p className="modal-description">Chọn một coin đang giao dịch trên Binance Spot. Chỉ tài khoản chủ sở hữu mới có quyền thêm.</p>
+            <p className="modal-description">
+              {activeWatchlist?.market_type === 'multi-exchange'
+                ? 'Chọn một thị trường có sẵn từ các sàn được hỗ trợ.'
+                : 'Chọn một coin đang giao dịch trên Binance Spot.'}
+              {' '}Chỉ tài khoản chủ sở hữu mới có quyền thêm.
+            </p>
             <label className="field-label" htmlFor="coin-search">Tìm coin hoặc cặp giao dịch</label>
             <div className="market-search-wrap">
               <Search size={16} />
@@ -933,25 +1238,25 @@ function App() {
             {selectedMarket ? (
               <div className="selected-market">
                 <CoinAvatar symbol={selectedMarket.symbol} />
-                <span><strong>{selectedMarket.symbol}/USDT</strong><small>Binance Spot</small></span>
+                <span><strong>{selectedMarket.instrument}</strong><small>{selectedMarket.exchange}</small></span>
                 <Check size={17} />
               </div>
             ) : (
               <div className="market-results">
                 {filteredMarkets.map((market) => (
-                  <button className="market-result" type="button" key={market.binance_symbol} onClick={() => {
+                  <button className="market-result" type="button" key={market.instrument} onClick={() => {
                     setSelectedMarket(market);
-                    setMarketSearch(`${market.symbol}/USDT`);
+                    setMarketSearch(market.instrument);
                     setMarketName('');
                     setCoinError('');
                   }}>
                     <CoinAvatar symbol={market.symbol} />
-                    <span><strong>{market.symbol}</strong><small>{market.binance_symbol}</small></span>
+                    <span><strong>{market.symbol}</strong><small>{market.instrument} · {market.exchange}</small></span>
                     <Plus size={16} />
                   </button>
                 ))}
                 {!isLoadingMarkets && !filteredMarkets.length && (
-                  <div className="market-empty">{markets.length ? 'Không tìm thấy cặp USDT phù hợp.' : 'Không tải được danh sách thị trường.'}</div>
+                  <div className="market-empty">{markets.length ? 'Không tìm thấy thị trường phù hợp.' : 'Không tải được danh sách thị trường.'}</div>
                 )}
               </div>
             )}

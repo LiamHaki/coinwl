@@ -14,8 +14,13 @@ Khi chưa cấu hình Supabase, trang chạy ở chế độ xem mẫu với dan
 ## Bật watchlist chia sẻ có quyền chủ sở hữu
 
 1. Tạo project Supabase miễn phí và một user chủ sở hữu trong **Authentication → Users**. Tắt public sign-up nếu chỉ bạn được phép có tài khoản.
-2. Trong **SQL Editor**, chạy file `supabase/migrations/20261220000000_create_watchlist.sql`.
-3. Lấy UUID của user trong Authentication → Users, rồi chạy SQL sau với UUID của bạn:
+2. Trong **SQL Editor**, lần lượt chạy các migration trong `supabase/migrations` theo thứ tự tên file:
+   - `20261220000000_create_watchlist.sql`
+   - `20261221000000_add_multiple_watchlists.sql`
+   - `20261221000001_support_multi_exchange_watchlists.sql`
+
+   Các migration tạo danh sách Binance mặc định, sao chép coin hiện tại và tạo watchlist đa sàn ban đầu.
+3. Lấy UUID của user chủ sở hữu trong Authentication → Users, rồi chạy SQL sau với UUID của bạn:
 
    ```sql
    update public.watchlist_settings
@@ -30,9 +35,10 @@ Khi chưa cấu hình Supabase, trang chạy ở chế độ xem mẫu với dan
    VITE_SUPABASE_ANON_KEY=your-public-anon-key
    ```
 
-5. Khởi động lại ứng dụng. Người xem không cần đăng nhập; chủ sở hữu đăng nhập bằng tài khoản đã tạo để thêm/xóa coin. Row Level Security trong migration chặn ghi dữ liệu ở database đối với tất cả user khác.
+5. Khởi động lại ứng dụng. Người xem không cần đăng nhập; chủ sở hữu đăng nhập bằng email và mật khẩu tài khoản Supabase để tạo, đổi tên, xóa watchlist và thêm/xóa coin. Row Level Security trong migration chặn ghi dữ liệu ở database đối với tất cả user khác. Các watchlist được công khai để xem.
 
 Không đưa `service_role` key vào `.env` frontend hoặc mã nguồn. Chỉ cấu hình URL và anon/public key.
+Không lưu mật khẩu đăng nhập trong mã nguồn. Tắt public sign-up và dùng mật khẩu mạnh cho tài khoản chủ sở hữu.
 
 ## Deploy miễn phí
 

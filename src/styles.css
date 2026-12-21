@@ -290,6 +290,16 @@ h1 span { color: var(--text-secondary); font-weight: 500; }
 :root[data-theme="dark"] .count-badge { background: #3b3420; color: #f0c84b; }
 .panel-heading p { margin: 5px 0 0; color: var(--text-secondary); font-size: 10px; }
 .panel-tools { display: flex; align-items: center; gap: 8px; }
+.watchlist-select {
+  height: 35px;
+  max-width: 180px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--text-primary);
+  font-size: 11px;
+}
 .search-box {
   height: 35px;
   min-width: 205px;
@@ -538,6 +548,7 @@ tr:hover .row-action, .row-action:focus-visible { opacity: 1; }
   .stat-foot { gap: 5px; font-size: 9px; }
   .panel-heading { padding: 14px 12px; align-items: flex-start; flex-direction: column; gap: 12px; }
   .panel-tools { width: 100%; }
+  .watchlist-select { max-width: 135px; }
   .search-box { min-width: 0; flex: 1; }
   .watchlist-table { min-width: 830px; }
   .watchlist-table th:first-child, .watchlist-table td:first-child { padding-left: 12px; }
