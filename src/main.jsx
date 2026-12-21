@@ -293,6 +293,9 @@ function App() {
   const [copied, setCopied] = useState(false);
   const [toast, setToast] = useState('');
   const exchangeInfoRef = useRef(null);
+  const sharedWatchlistIdRef = useRef(
+    new URLSearchParams(window.location.hash.slice(1)).get('watchlist')
+  );
 
   useEffect(() => {
     window.localStorage.setItem('coinwatch-theme', theme);
@@ -349,7 +352,20 @@ function App() {
     setActiveMultiWatchlistId((current) => (
       multiExchangeLists.some((list) => list.id === current) ? current : multiExchangeLists[0]?.id || ''
     ));
-  }, []);
+    if (sharedWatchlistIdRef.current) {
+      const sharedWatchlist = nextWatchlists.find((list) => list.id === sharedWatchlistIdRef.current);
+      if (sharedWatchlist) {
+        setActiveNavTarget(sharedWatchlist.id);
+        setActiveTab(sharedWatchlist.market_type === 'binance-spot' ? 'market' : 'watchlist');
+        if (sharedWatchlist.market_type === 'binance-spot') setActiveMarketWatchlistId(sharedWatchlist.id);
+        else setActiveMultiWatchlistId(sharedWatchlist.id);
+        setSearch('');
+      } else {
+        showToast('Watchlist trong link chia sẻ không còn tồn tại.');
+      }
+      sharedWatchlistIdRef.current = null;
+    }
+  }, [showToast]);
 
   useEffect(() => {
     if (!supabase) return undefined;
@@ -755,8 +771,12 @@ function App() {
   };
 
   const shareWatchlist = async () => {
+    if (!activeWatchlist) return;
     try {
-      await navigator.clipboard.writeText(window.location.href);
+      const shareUrl = new URL(window.location.href);
+      shareUrl.hash = new URLSearchParams({ watchlist: activeWatchlist.id }).toString();
+      window.history.replaceState(null, '', shareUrl.toString());
+      await navigator.clipboard.writeText(shareUrl.toString());
       setCopied(true);
       showToast('Đã sao chép link watchlist.');
       window.setTimeout(() => setCopied(false), 1800);
@@ -871,7 +891,7 @@ function App() {
             </div>
           </div>
           <div className="hero-actions">
-            {activeTab === 'market' && (
+            {activeWatchlist && (
               <button className="button button-secondary" type="button" onClick={shareWatchlist}>
                 {copied ? <Check size={16} /> : <Copy size={16} />}
                 <span>{copied ? 'Đã sao chép' : 'Chia sẻ watchlist'}</span>

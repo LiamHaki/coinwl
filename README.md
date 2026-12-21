@@ -35,7 +35,7 @@ Khi chưa cấu hình Supabase, trang chạy ở chế độ xem mẫu với dan
    VITE_SUPABASE_ANON_KEY=your-public-anon-key
    ```
 
-5. Khởi động lại ứng dụng. Người xem không cần đăng nhập; chủ sở hữu đăng nhập bằng email và mật khẩu tài khoản Supabase để tạo, đổi tên, xóa watchlist và thêm/xóa coin. Row Level Security trong migration chặn ghi dữ liệu ở database đối với tất cả user khác. Các watchlist được công khai để xem.
+5. Khởi động lại ứng dụng. Người xem không cần đăng nhập; chủ sở hữu đăng nhập bằng email và mật khẩu tài khoản Supabase để tạo, đổi tên, xóa watchlist và thêm/xóa coin. Row Level Security trong migration chặn ghi dữ liệu ở database đối với tất cả user khác. Các watchlist được công khai để xem; nút chia sẻ tạo link riêng mở đúng watchlist đang chọn.
 
 Không đưa `service_role` key vào `.env` frontend hoặc mã nguồn. Chỉ cấu hình URL và anon/public key.
 Không lưu mật khẩu đăng nhập trong mã nguồn. Tắt public sign-up và dùng mật khẩu mạnh cho tài khoản chủ sở hữu.
