@@ -1411,12 +1411,18 @@ function App() {
                         <KijunSignal signal={activeKijunSignals[getKijunSignalKey(coin)]} />
                       </td>
                       <td>
-                        {ticker && Number.isFinite(ticker.low) && Number.isFinite(ticker.high) ? (
-                          <div className="range-cell">
-                            <div className="range-values"><span>{formatPrice(ticker.low)}</span><span>{formatPrice(ticker.high)}</span></div>
-                            <div className="range-track"><span style={{ left: `${Math.min(96, Math.max(4, ((ticker.price - ticker.low) / (ticker.high - ticker.low || 1)) * 100))}%` }} /></div>
-                          </div>
-                        ) : <span className="muted-value">—</span>}
+                        {ticker && Number.isFinite(ticker.low) && Number.isFinite(ticker.high) ? (() => {
+                          const rangePct = Math.min(96, Math.max(4, ((ticker.price - ticker.low) / (ticker.high - ticker.low || 1)) * 100));
+                          return (
+                            <div className="range-cell">
+                              <div className="range-values"><span>{formatPrice(ticker.low)}</span><span>{formatPrice(ticker.high)}</span></div>
+                              <div className={`range-track ${isPositive ? 'range-track-positive' : 'range-track-negative'}`}>
+                                <div className="range-fill" style={{ width: `${rangePct}%` }} />
+                                <span style={{ left: `${rangePct}%` }} />
+                              </div>
+                            </div>
+                          );
+                        })() : <span className="muted-value">—</span>}
                       </td>
                       <td className="volume-cell">{ticker ? formatCompact(ticker.volume) : <span className="muted-value">—</span>}</td>
                       <td>
