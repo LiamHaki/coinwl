@@ -381,9 +381,11 @@ h1 span { color: var(--text-secondary); font-weight: 500; }
   border-radius: 50%;
   background: color-mix(in srgb, var(--coin-color), transparent 90%);
   color: var(--coin-color);
+  overflow: hidden;
   font-size: 12px;
   font-weight: 700;
 }
+.coin-avatar img { width: 100%; height: 100%; display: block; object-fit: cover; }
 .asset-name { display: flex; flex-direction: column; gap: 2px; color: var(--text-primary); font-size: 12px; font-weight: 600; }
 .asset-name small { color: var(--text-secondary); font-size: 10px; font-weight: 400; }
 .price-cell { font-variant-numeric: tabular-nums; font-weight: 550; }

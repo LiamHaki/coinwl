@@ -190,9 +190,20 @@ function getCoinColor(symbol) {
 }
 
 function CoinAvatar({ symbol }) {
+  const [failedSymbol, setFailedSymbol] = useState('');
+  const logoUrl = `https://assets.coincap.io/assets/icons/${encodeURIComponent(symbol.toLowerCase())}@2x.png`;
   return (
     <span className="coin-avatar" style={{ '--coin-color': getCoinColor(symbol) }}>
-      {symbol.slice(0, 1)}
+      {failedSymbol !== symbol ? (
+        <img
+          src={logoUrl}
+          alt=""
+          aria-hidden="true"
+          loading="lazy"
+          decoding="async"
+          onError={() => setFailedSymbol(symbol)}
+        />
+      ) : symbol.slice(0, 1)}
     </span>
   );
 }
