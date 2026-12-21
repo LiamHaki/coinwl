@@ -393,7 +393,15 @@ function App() {
 
   const marketWatchlists = watchlists.filter((list) => list.market_type === 'binance-spot');
   const multiExchangeWatchlists = watchlists.filter((list) => list.market_type === 'multi-exchange');
-  const navWatchlists = [...marketWatchlists, ...multiExchangeWatchlists];
+  const defaultMarketWatchlist = marketWatchlists.find((list) => list.position === 1)
+    || marketWatchlists[0]
+    || null;
+  const navWatchlists = [
+    ...marketWatchlists.filter((list) => list.id !== defaultMarketWatchlist?.id),
+    ...multiExchangeWatchlists,
+  ];
+  const isMarketNavActive = activeTab === 'market'
+    && (!activeNavTarget || activeNavTarget === 'market' || activeNavTarget === defaultMarketWatchlist?.id);
   const activeWatchlist = activeTab === 'market'
     ? marketWatchlists.find((list) => list.id === activeMarketWatchlistId) || marketWatchlists[0] || null
     : multiExchangeWatchlists.find((list) => list.id === activeMultiWatchlistId) || multiExchangeWatchlists[0] || null;
@@ -773,9 +781,9 @@ function App() {
         </a>
         <nav className="main-nav" aria-label="Điều hướng chính">
           <button
-            className={`nav-link ${activeNavTarget === 'market' || (!activeNavTarget && activeTab === 'market') ? 'nav-link-active' : ''}`}
+            className={`nav-link ${isMarketNavActive ? 'nav-link-active' : ''}`}
             type="button"
-            aria-pressed={activeNavTarget === 'market' || (!activeNavTarget && activeTab === 'market')}
+            aria-pressed={isMarketNavActive}
             onClick={() => {
               setActiveNavTarget('market');
               setActiveTab('market');
