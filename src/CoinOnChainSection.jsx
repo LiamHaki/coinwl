@@ -104,7 +104,7 @@ export default function CoinOnChainSection({ coin, metadata, isLoadingMetadata }
     setGoldrushNote('');
     setIsUsingWrappedProxy(false);
 
-    const isTransientGrError = (err) => /\b(502|504|554)\b|timed out/i.test(String(err?.message || ''));
+    const isTransientGrError = (err) => /\b(502|503|504|554)\b|timed out/i.test(String(err?.message || ''));
     const fetchGrWithRetry = async (chain, addr, dateStr) => {
       try {
         return await fetchGoldRushHolders(chain, addr, dateStr, { pageSize: 30, bypassCache });

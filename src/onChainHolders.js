@@ -298,7 +298,20 @@ export async function fetchGoldRushHolders(
     return { snapshot: null, unavailable: true, reason: 'HTTP 404 (not deployed)', source: 'goldrush' };
   }
   if (response.status === 503) {
-    return { snapshot: null, unavailable: true, reason: 'HTTP 503 (missing GOLDRUSH_API_KEY)', source: 'goldrush' };
+    let errBody = null;
+    try {
+      errBody = await response.json();
+    } catch {
+      errBody = null;
+    }
+    if (errBody?.code === 'MISSING_KEY') {
+      return { snapshot: null, unavailable: true, reason: 'HTTP 503 (missing GOLDRUSH_API_KEY)', source: 'goldrush' };
+    }
+    throw new Error(
+      typeof errBody?.error === 'string' && errBody.error
+        ? errBody.error
+        : 'GoldRush proxy HTTP 503 (upstream busy)',
+    );
   }
   if (!contentType.includes('application/json')) {
     return { snapshot: null, unavailable: true, reason: 'no serverless /api/holders on this host', source: 'goldrush' };
