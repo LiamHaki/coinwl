@@ -129,7 +129,11 @@ export default function CoinOnChainSection({ coin, metadata, isLoadingMetadata }
           return { snapshot: null, unavailable: true };
         });
         if (requestIdRef.current !== requestId) return;
-        if (grErrorNote) setGoldrushNote(grErrorNote);
+        if (grErrorNote) {
+          setGoldrushNote(grErrorNote);
+        } else if (grCurrent.unavailable && grCurrent.reason) {
+          setGoldrushNote(grCurrent.reason);
+        }
 
         if (!grCurrent.unavailable && grCurrent.snapshot) {
           setCurrentSnapshot(grCurrent.snapshot);

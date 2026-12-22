@@ -55,11 +55,12 @@ export default async function handler(req, res) {
   }
 
   const rawPageSize = Number(query?.pageSize);
-  const pageSize = Number.isFinite(rawPageSize)
+  const limit = Number.isFinite(rawPageSize)
     ? Math.min(100, Math.max(10, Math.floor(rawPageSize)))
     : 30;
 
-  const params = new URLSearchParams({ 'page-size': String(pageSize) });
+  // GoldRush token_holders_v2 ONLY accepts page-size=100 or page-size=1000 (other values return HTTP 400).
+  const params = new URLSearchParams({ 'page-size': '100' });
   if (date) params.set('date', date);
 
   const url = `${GOLDRUSH_API}/${encodeURIComponent(chainName)}/tokens/${encodeURIComponent(address)}/token_holders_v2/?${params}`;
@@ -73,13 +74,31 @@ export default async function handler(req, res) {
     });
 
     if (!upstream.ok) {
+      let detail = '';
+      try {
+        const errJson = await upstream.json();
+        detail = typeof errJson?.error_message === 'string' ? errJson.error_message.slice(0, 180) : '';
+      } catch {
+        // Ignore non-JSON error bodies
+      }
       return res.status(upstream.status).json({
-        error: `GoldRush API returned HTTP ${upstream.status}`,
+        error: detail
+          ? `GoldRush API HTTP ${upstream.status}: ${detail}`
+          : `GoldRush API returned HTTP ${upstream.status}`,
       });
     }
 
     const payload = await upstream.json();
-    const items = Array.isArray(payload?.data?.items) ? payload.data.items : [];
+    if (payload?.error) {
+      return res.status(502).json({
+        error: typeof payload.error_message === 'string'
+          ? `GoldRush error: ${payload.error_message.slice(0, 180)}`
+          : 'GoldRush returned an error.',
+      });
+    }
+
+    const rawItems = Array.isArray(payload?.data?.items) ? payload.data.items : [];
+    const items = rawItems.slice(0, limit);
     const decimals = Number(items[0]?.contract_decimals);
     const scale = Number.isFinite(decimals) && decimals >= 0 && decimals <= 36 ? 10 ** decimals : 1;
     const rawSupply = Number(items[0]?.total_supply);

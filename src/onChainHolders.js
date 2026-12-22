@@ -283,17 +283,33 @@ export async function fetchGoldRushHolders(
   const contentType = response.headers.get('content-type') || '';
 
   // Static hosts without serverless /api/holders return HTML (404/200 SPA fallback) or 503 missing key.
-  if (response.status === 404 || response.status === 503 || !contentType.includes('application/json')) {
-    return { snapshot: null, unavailable: true, source: 'goldrush' };
+  if (response.status === 404) {
+    return { snapshot: null, unavailable: true, reason: 'HTTP 404 (not deployed)', source: 'goldrush' };
+  }
+  if (response.status === 503) {
+    return { snapshot: null, unavailable: true, reason: 'HTTP 503 (missing GOLDRUSH_API_KEY)', source: 'goldrush' };
+  }
+  if (!contentType.includes('application/json')) {
+    return { snapshot: null, unavailable: true, reason: 'no serverless /api/holders on this host', source: 'goldrush' };
   }
 
   if (!response.ok) {
-    throw new Error(`GoldRush proxy HTTP ${response.status}`);
+    let errText = '';
+    try {
+      const errBody = await response.json();
+      if (typeof errBody?.error === 'string') errText = errBody.error;
+    } catch {
+      // Ignore parse errors
+    }
+    throw new Error(errText || `GoldRush proxy HTTP ${response.status}`);
   }
 
   const payload = await response.json();
-  if (payload?.code === 'MISSING_KEY' || !Array.isArray(payload?.holders)) {
-    return { snapshot: null, unavailable: true, source: 'goldrush' };
+  if (payload?.code === 'MISSING_KEY') {
+    return { snapshot: null, unavailable: true, reason: 'missing GOLDRUSH_API_KEY', source: 'goldrush' };
+  }
+  if (!Array.isArray(payload?.holders)) {
+    return { snapshot: null, unavailable: true, reason: 'empty holders response', source: 'goldrush' };
   }
 
   const snapshot = {
