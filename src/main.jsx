@@ -826,6 +826,13 @@ function App() {
           const rightHasValue = Number.isFinite(rightValue);
           if (leftHasValue !== rightHasValue) return leftHasValue ? -1 : 1;
           comparison = leftHasValue ? leftValue - rightValue : left.symbol.localeCompare(right.symbol);
+        } else if (sortBy === 'volumeChange24h') {
+          const leftValue = activeKijunSignals[getKijunSignalKey(left)]?.volumeChange24h;
+          const rightValue = activeKijunSignals[getKijunSignalKey(right)]?.volumeChange24h;
+          const leftHasValue = Number.isFinite(leftValue);
+          const rightHasValue = Number.isFinite(rightValue);
+          if (leftHasValue !== rightHasValue) return leftHasValue ? -1 : 1;
+          comparison = leftHasValue ? leftValue - rightValue : left.symbol.localeCompare(right.symbol);
         } else if (sortBy === 'symbol') {
           comparison = left.symbol.localeCompare(right.symbol);
         } else {
@@ -838,7 +845,7 @@ function App() {
         }
         return comparison * (sortDirection === 'asc' ? 1 : -1);
       });
-  }, [activeTab, coins, prices, search, sortBy, sortDirection]);
+  }, [activeKijunSignals, activeTab, coins, prices, search, sortBy, sortDirection]);
 
   const gainers = useMemo(
     () => coins.filter((coin) => (prices[coin.instrument]?.change ?? 0) > 0).length,
@@ -1533,7 +1540,7 @@ function App() {
                   <th title={ABOVE_KIJUN_DESCRIPTION}>Above KJ</th>
                   <th className="range-heading">24H RANGE</th>
                   <th><button type="button" className="sort-heading" onClick={() => changeSort('volume')}>24H VOLUME <ChevronDown size={12} /></button></th>
-                  <th title="Volume change between the latest closed 1D candle and the previous 1D candle">Volume (24h%)</th>
+                  <th title="Volume change between the latest closed 1D candle and the previous 1D candle"><button type="button" className="sort-heading" onClick={() => changeSort('volumeChange24h')}>Volume (24h%) <ChevronDown size={12} /></button></th>
                   <th className="chart-heading">{isUniverseView ? 'EXCHANGE' : 'BINANCE'}</th>
                   {showMarketRowActions && <th className="action-heading"><span className="sr-only">Actions</span></th>}
                 </tr>
