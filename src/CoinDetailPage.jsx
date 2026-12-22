@@ -1,130 +1,74 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  createChart,
   AreaSeries,
   CandlestickSeries,
-  HistogramSeries,
   ColorType,
   CrosshairMode,
+  HistogramSeries,
   LineStyle,
+  createChart,
 } from 'lightweight-charts';
 import {
-  Activity,
-  ArrowDownRight,
   ArrowLeft,
   ArrowUpRight,
   BarChart3,
-  CandlestickChart,
   Check,
-  Clock3,
-  DollarSign,
   ExternalLink,
   LoaderCircle,
   RefreshCw,
-  TrendingUp,
 } from 'lucide-react';
-import { TIMEFRAME_OPTIONS, fetchCandles, getTimeframeConfig } from './marketCandles';
+import { fetchCandles, getTimeframeConfig, TIMEFRAME_OPTIONS } from './marketCandles';
 
-const CHART_HEIGHT = 420;
-
-function formatSignedPct(value, digits = 2) {
-  if (!Number.isFinite(value)) return '—';
-  return `${value > 0 ? '+' : ''}${value.toFixed(digits)}%`;
+function getPriceFormat(referencePrice) {
+  if (!Number.isFinite(referencePrice) || referencePrice <= 0) {
+    return { type: 'price', precision: 2, minMove: 0.01 };
+  }
+  if (referencePrice >= 1000) return { type: 'price', precision: 2, minMove: 0.01 };
+  if (referencePrice >= 1) return { type: 'price', precision: 4, minMove: 0.0001 };
+  if (referencePrice >= 0.01) return { type: 'price', precision: 5, minMove: 0.00001 };
+  if (referencePrice >= 0.0001) return { type: 'price', precision: 6, minMove: 0.000001 };
+  return { type: 'price', precision: 8, minMove: 0.00000001 };
 }
 
-function isDailyTimeframe(timeframeId) {
-  return timeframeId === '90d' || timeframeId === '1y' || timeframeId === 'all';
+function getThemeColors(theme) {
+  const isDark = theme === 'dark';
+  return {
+    bg: isDark ? '#1E1F20' : '#F7F8FA',
+    text: isDark ? '#9AA0A6' : '#6B7280',
+    grid: isDark ? 'rgba(51, 53, 55, 0.7)' : 'rgba(203, 213, 225, 0.45)',
+    border: isDark ? '#333537' : 'rgba(203, 213, 225, 0.8)',
+    crosshair: isDark ? '#8AB4F8' : '#163A4A',
+    up: isDark ? '#6DD58C' : '#2E6F54',
+    down: isDark ? '#F28B82' : '#B84A4A',
+    volUp: isDark ? 'rgba(109, 213, 140, 0.28)' : 'rgba(46, 111, 84, 0.24)',
+    volDown: isDark ? 'rgba(242, 139, 130, 0.28)' : 'rgba(184, 74, 74, 0.24)',
+    areaTop: isDark ? 'rgba(109, 213, 140, 0.28)' : 'rgba(46, 111, 84, 0.24)',
+    areaBottom: isDark ? 'rgba(109, 213, 140, 0.0)' : 'rgba(46, 111, 84, 0.0)',
+    areaTopDown: isDark ? 'rgba(242, 139, 130, 0.26)' : 'rgba(184, 74, 74, 0.22)',
+    areaBottomDown: isDark ? 'rgba(242, 139, 130, 0.0)' : 'rgba(184, 74, 74, 0.0)',
+    kijun: isDark ? '#8AB4F8' : '#163A4A',
+  };
 }
 
-function formatOhlcTime(timeSec, timeframeId) {
+function formatCandleTime(timeSec, isDaily) {
+  if (!Number.isFinite(timeSec)) return '';
   const date = new Date(timeSec * 1000);
-  if (isDailyTimeframe(timeframeId)) {
-    return date.toLocaleDateString('en-US', {
-      month: 'short',
-      day: 'numeric',
-      year: 'numeric',
-    });
+  if (isDaily) {
+    return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
   }
   return date.toLocaleString('en-US', {
     month: 'short',
     day: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
-    hour12: false,
   });
 }
 
-function getPriceFormat(candles) {
-  const sample = candles.reduce((min, item) => (item.close < min ? item.close : min), Infinity);
-  if (!Number.isFinite(sample) || sample <= 0) return { type: 'price', precision: 2, minMove: 0.01 };
-  if (sample < 0.0001) return { type: 'price', precision: 8, minMove: 0.00000001 };
-  if (sample < 0.01) return { type: 'price', precision: 6, minMove: 0.000001 };
-  if (sample < 1) return { type: 'price', precision: 4, minMove: 0.0001 };
-  if (sample < 10) return { type: 'price', precision: 3, minMove: 0.001 };
-  return { type: 'price', precision: 2, minMove: 0.01 };
-}
-
-function getThemePalette(theme) {
-  if (theme === 'dark') {
-    return {
-      background: '#1E1F20',
-      textColor: '#9AA0A6',
-      gridColor: 'rgba(51, 53, 55, 0.85)',
-      borderColor: '#333537',
-      crosshairColor: 'rgba(154, 160, 166, 0.65)',
-      labelBg: '#282A2C',
-      upColor: '#6DD58C',
-      downColor: '#F28B82',
-      upAreaTop: 'rgba(109, 213, 140, 0.24)',
-      upAreaBottom: 'rgba(109, 213, 140, 0.01)',
-      downAreaTop: 'rgba(242, 139, 130, 0.24)',
-      downAreaBottom: 'rgba(242, 139, 130, 0.01)',
-      volumeUp: 'rgba(109, 213, 140, 0.30)',
-      volumeDown: 'rgba(242, 139, 130, 0.30)',
-      kijunColor: '#8AB4F8',
-    };
-  }
-  return {
-    background: '#FFFFFF',
-    textColor: '#6B7280',
-    gridColor: 'rgba(203, 213, 225, 0.5)',
-    borderColor: 'rgba(203, 213, 225, 0.85)',
-    crosshairColor: 'rgba(107, 114, 128, 0.55)',
-    labelBg: '#163A4A',
-    upColor: '#2E6F54',
-    downColor: '#B84A4A',
-    upAreaTop: 'rgba(46, 111, 84, 0.20)',
-    upAreaBottom: 'rgba(46, 111, 84, 0.01)',
-    downAreaTop: 'rgba(184, 74, 74, 0.20)',
-    downAreaBottom: 'rgba(184, 74, 74, 0.01)',
-    volumeUp: 'rgba(46, 111, 84, 0.28)',
-    volumeDown: 'rgba(184, 74, 74, 0.28)',
-    kijunColor: '#163A4A',
-  };
-}
-
-function normalizeChartBars(candles) {
-  const byTime = new Map();
-  for (const candle of candles) {
-    const timeSec = Math.floor(candle.time / 1000);
-    if (!Number.isFinite(timeSec)) continue;
-    byTime.set(timeSec, {
-      time: timeSec,
-      open: candle.open,
-      high: candle.high,
-      low: candle.low,
-      close: candle.close,
-      volume: Number.isFinite(candle.volume) ? candle.volume : 0,
-    });
-  }
-  return [...byTime.values()].sort((a, b) => a.time - b.time);
-}
-
-export function CoinDetailPage({
+export default function CoinDetailPage({
   coin,
   ticker,
   kijunSignal,
-  theme = 'light',
+  theme,
   onBack,
   CoinAvatar,
   formatPrice,
@@ -132,322 +76,272 @@ export function CoinDetailPage({
   formatPercent,
   getMarketUrl,
 }) {
-  const [timeframeId, setTimeframeId] = useState('7d');
+  const [timeframe, setTimeframe] = useState('7d');
   const [chartType, setChartType] = useState('line');
-  const [chartState, setChartState] = useState(null);
+  const [candles, setCandles] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState('');
-  const [hoveredBar, setHoveredBar] = useState(null);
+  const [hoveredCandle, setHoveredCandle] = useState(null);
 
-  const containerRef = useRef(null);
+  const chartHostRef = useRef(null);
   const chartRef = useRef(null);
   const priceSeriesRef = useRef(null);
   const volumeSeriesRef = useRef(null);
   const kijunLineRef = useRef(null);
-  const barsByTimeRef = useRef(new Map());
+  const candlesRef = useRef([]);
   const requestIdRef = useRef(0);
 
-  const loadCandles = useCallback(async () => {
+  const timeframeConfig = useMemo(() => getTimeframeConfig(timeframe), [timeframe]);
+  const marketUrl = getMarketUrl(coin);
+
+  const loadCandles = useCallback(async (nextTimeframe = timeframe) => {
     const requestId = requestIdRef.current + 1;
     requestIdRef.current = requestId;
     setIsLoading(true);
     setError('');
-    setHoveredBar(null);
     try {
-      const config = getTimeframeConfig(timeframeId);
-      const rawCandles = await fetchCandles(coin, timeframeId);
+      const nextCandles = await fetchCandles(coin, nextTimeframe);
       if (requestIdRef.current !== requestId) return;
-      const bars = normalizeChartBars(rawCandles);
-      if (!bars.length) {
-        throw new Error(`No candle data available for ${coin.instrument}.`);
+      if (!nextCandles.length) {
+        setCandles([]);
+        setError('No chart candles returned by the exchange for this timeframe.');
+      } else {
+        setCandles(nextCandles);
       }
-      const firstClose = bars[0].close;
-      const lastClose = bars[bars.length - 1].close;
-      const high = Math.max(...bars.map((item) => item.high));
-      const low = Math.min(...bars.map((item) => item.low));
-      setChartState({
-        config,
-        intervalLabel: coin.provider === 'coinbase' && timeframeId === '30d' ? '6h' : config.interval,
-        bars,
-        high,
-        low,
-        changePct: ((lastClose - firstClose) / firstClose) * 100,
-      });
     } catch (err) {
       if (requestIdRef.current !== requestId) return;
-      console.error('Unable to load chart candles:', err);
-      setError(`Unable to load chart data from ${coin.exchange}. Please try again.`);
-      setChartState(null);
+      console.error('Unable to load candles:', err);
+      setError('Unable to load chart data from the exchange. Please try again.');
     } finally {
-      if (requestIdRef.current === requestId) {
-        setIsLoading(false);
-      }
+      if (requestIdRef.current === requestId) setIsLoading(false);
     }
-  }, [coin, timeframeId]);
+  }, [coin, timeframe]);
 
   useEffect(() => {
-    loadCandles();
-  }, [loadCandles]);
+    loadCandles(timeframe);
+  }, [coin.provider, coin.instrument, timeframe, loadCandles]);
 
-  // Create chart instance once and keep it resized responsively.
+  const windowStats = useMemo(() => {
+    if (!candles.length) {
+      return { change: null, high: null, low: null, firstTime: null, lastTime: null, days: null };
+    }
+    const first = candles[0];
+    const last = candles[candles.length - 1];
+    const high = Math.max(...candles.map((item) => item.high));
+    const low = Math.min(...candles.map((item) => item.low));
+    const change = first.open > 0 ? ((last.close - first.open) / first.open) * 100 : null;
+    const days = Math.max(1, Math.round((last.time - first.time) / 86400));
+    return {
+      change,
+      high,
+      low,
+      firstTime: first.time,
+      lastTime: last.time,
+      days,
+    };
+  }, [candles]);
+
+  const activeCandle = hoveredCandle || (candles.length ? candles[candles.length - 1] : null);
+  const activeCandleChange = activeCandle && activeCandle.open > 0
+    ? ((activeCandle.close - activeCandle.open) / activeCandle.open) * 100
+    : null;
+
+  const currentPrice = ticker?.price ?? (candles.length ? candles[candles.length - 1].close : NaN);
+  const isWindowPositive = (windowStats.change ?? 0) >= 0;
+  const kijunValue = Number.isFinite(kijunSignal?.kijunValue) ? kijunSignal.kijunValue : null;
+
   useEffect(() => {
-    const container = containerRef.current;
-    if (!container) return undefined;
+    candlesRef.current = candles;
+  }, [candles]);
 
-    const palette = getThemePalette(theme);
-    const chart = createChart(container, {
-      width: Math.max(300, Math.floor(container.clientWidth)),
-      height: CHART_HEIGHT,
+  // Create chart instance once per host
+  useEffect(() => {
+    const host = chartHostRef.current;
+    if (!host) return undefined;
+
+    const colors = getThemeColors(theme);
+    const chart = createChart(host, {
+      height: 420,
+      width: host.clientWidth || 640,
       layout: {
-        background: { type: ColorType.Solid, color: palette.background },
-        textColor: palette.textColor,
+        background: { type: ColorType.Solid, color: colors.bg },
+        textColor: colors.text,
         fontFamily: '"Plus Jakarta Sans", "Inter", system-ui, sans-serif',
-        fontSize: 11,
       },
       grid: {
-        vertLines: { color: palette.gridColor },
-        horzLines: { color: palette.gridColor },
+        vertLines: { color: colors.grid },
+        horzLines: { color: colors.grid },
       },
       crosshair: {
         mode: CrosshairMode.Normal,
-        vertLine: {
-          color: palette.crosshairColor,
-          style: LineStyle.Dashed,
-          labelBackgroundColor: palette.labelBg,
-        },
-        horzLine: {
-          color: palette.crosshairColor,
-          style: LineStyle.Dashed,
-          labelBackgroundColor: palette.labelBg,
-        },
+        vertLine: { color: colors.crosshair, width: 1, style: LineStyle.Dashed },
+        horzLine: { color: colors.crosshair, width: 1, style: LineStyle.Dashed },
       },
       rightPriceScale: {
-        borderColor: palette.borderColor,
-        scaleMargins: { top: 0.12, bottom: 0.26 },
+        borderColor: colors.border,
       },
       timeScale: {
-        borderColor: palette.borderColor,
-        timeVisible: true,
+        borderColor: colors.border,
+        timeVisible: !timeframeConfig.isDaily,
         secondsVisible: false,
-      },
-      handleScroll: {
-        mouseWheel: true,
-        pressedMouseMove: true,
-        horzTouchDrag: true,
-        vertTouchDrag: false,
-      },
-      handleScale: {
-        mouseWheel: true,
-        pinch: true,
-        axisPressedMouseMove: true,
       },
     });
 
-    const handleCrosshairMove = (param) => {
-      if (!param || param.time === undefined) {
-        setHoveredBar(null);
-        return;
-      }
-      const matched = barsByTimeRef.current.get(param.time);
-      setHoveredBar(matched || null);
-    };
-
-    chart.subscribeCrosshairMove(handleCrosshairMove);
     chartRef.current = chart;
 
-    const observer = typeof ResizeObserver !== 'undefined'
-      ? new ResizeObserver((entries) => {
-        const nextWidth = Math.floor(entries[0]?.contentRect?.width || container.clientWidth);
-        if (nextWidth > 0) {
-          chart.applyOptions({ width: nextWidth });
-        }
-      })
-      : null;
-    observer?.observe(container);
+    const handleCrosshairMove = (param) => {
+      if (!param || !param.time) {
+        setHoveredCandle(null);
+        return;
+      }
+      const match = candlesRef.current.find((item) => item.time === param.time);
+      setHoveredCandle(match || null);
+    };
+    chart.subscribeCrosshairMove(handleCrosshairMove);
+
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry || !chartRef.current) return;
+      const width = Math.max(200, Math.floor(entry.contentRect.width));
+      chartRef.current.applyOptions({ width });
+    });
+    observer.observe(host);
 
     return () => {
-      observer?.disconnect();
+      observer.disconnect();
       chart.unsubscribeCrosshairMove(handleCrosshairMove);
-      chart.remove();
-      chartRef.current = null;
       priceSeriesRef.current = null;
       volumeSeriesRef.current = null;
       kijunLineRef.current = null;
+      chartRef.current = null;
+      chart.remove();
     };
   }, []);
 
-  // Keep chart palette synchronized whenever the user switches light/dark mode.
+  // Apply theme & timeScale options dynamically
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
-    const palette = getThemePalette(theme);
+    const colors = getThemeColors(theme);
     chart.applyOptions({
       layout: {
-        background: { type: ColorType.Solid, color: palette.background },
-        textColor: palette.textColor,
+        background: { type: ColorType.Solid, color: colors.bg },
+        textColor: colors.text,
       },
       grid: {
-        vertLines: { color: palette.gridColor },
-        horzLines: { color: palette.gridColor },
+        vertLines: { color: colors.grid },
+        horzLines: { color: colors.grid },
       },
       crosshair: {
-        vertLine: {
-          color: palette.crosshairColor,
-          labelBackgroundColor: palette.labelBg,
-        },
-        horzLine: {
-          color: palette.crosshairColor,
-          labelBackgroundColor: palette.labelBg,
-        },
+        vertLine: { color: colors.crosshair },
+        horzLine: { color: colors.crosshair },
       },
-      rightPriceScale: { borderColor: palette.borderColor },
+      rightPriceScale: { borderColor: colors.border },
       timeScale: {
-        borderColor: palette.borderColor,
-        timeVisible: !isDailyTimeframe(timeframeId),
+        borderColor: colors.border,
+        timeVisible: !timeframeConfig.isDaily,
+        secondsVisible: false,
       },
     });
-  }, [theme, timeframeId]);
+  }, [theme, timeframeConfig.isDaily]);
 
-  // Populate/rebuild price + volume series when data, chartType, theme, or Kijun changes.
+  // Populate / recreate series when chartType, candles, theme, or kijunValue change
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
 
-    if (kijunLineRef.current && priceSeriesRef.current) {
-      priceSeriesRef.current.removePriceLine(kijunLineRef.current);
-      kijunLineRef.current = null;
-    }
     if (priceSeriesRef.current) {
       chart.removeSeries(priceSeriesRef.current);
       priceSeriesRef.current = null;
+      kijunLineRef.current = null;
     }
     if (volumeSeriesRef.current) {
       chart.removeSeries(volumeSeriesRef.current);
       volumeSeriesRef.current = null;
     }
 
-    const bars = chartState?.bars || [];
-    barsByTimeRef.current = new Map(bars.map((bar) => [bar.time, bar]));
-    if (!bars.length) return;
+    if (!candles.length) return;
 
-    const palette = getThemePalette(theme);
-    const isPositiveWindow = (chartState?.changePct ?? 0) >= 0;
-    const priceFormat = getPriceFormat(bars);
+    const colors = getThemeColors(theme);
+    const refPrice = Number.isFinite(currentPrice) ? currentPrice : candles[candles.length - 1].close;
+    const priceFormat = getPriceFormat(refPrice);
 
-    let priceSeries;
-    if (chartType === 'candles') {
-      priceSeries = chart.addSeries(CandlestickSeries, {
-        upColor: palette.upColor,
-        downColor: palette.downColor,
+    const priceSeries = chartType === 'candles'
+      ? chart.addSeries(CandlestickSeries, {
+        upColor: colors.up,
+        downColor: colors.down,
         borderVisible: false,
-        wickUpColor: palette.upColor,
-        wickDownColor: palette.downColor,
+        wickUpColor: colors.up,
+        wickDownColor: colors.down,
         priceFormat,
-      });
-      priceSeries.setData(bars.map((bar) => ({
-        time: bar.time,
-        open: bar.open,
-        high: bar.high,
-        low: bar.low,
-        close: bar.close,
-      })));
-    } else {
-      priceSeries = chart.addSeries(AreaSeries, {
-        lineColor: isPositiveWindow ? palette.upColor : palette.downColor,
+      })
+      : chart.addSeries(AreaSeries, {
+        lineColor: isWindowPositive ? colors.up : colors.down,
+        topColor: isWindowPositive ? colors.areaTop : colors.areaTopDown,
+        bottomColor: isWindowPositive ? colors.areaBottom : colors.areaBottomDown,
         lineWidth: 2,
-        topColor: isPositiveWindow ? palette.upAreaTop : palette.downAreaTop,
-        bottomColor: isPositiveWindow ? palette.upAreaBottom : palette.downAreaBottom,
-        crosshairMarkerVisible: true,
-        crosshairMarkerRadius: 4,
         priceFormat,
       });
-      priceSeries.setData(bars.map((bar) => ({
-        time: bar.time,
-        value: bar.close,
-      })));
+
+    priceSeries.priceScale().applyOptions({
+      scaleMargins: { top: 0.12, bottom: 0.26 },
+    });
+
+    priceSeries.setData(
+      chartType === 'candles'
+        ? candles.map(({ time, open, high, low, close }) => ({ time, open, high, low, close }))
+        : candles.map(({ time, close }) => ({ time, value: close })),
+    );
+
+    if (kijunValue !== null) {
+      kijunLineRef.current = priceSeries.createPriceLine({
+        price: kijunValue,
+        color: colors.kijun,
+        lineWidth: 1,
+        lineStyle: LineStyle.Dashed,
+        axisLabelVisible: true,
+        title: 'KJ 26',
+      });
     }
 
     const volumeSeries = chart.addSeries(HistogramSeries, {
       priceFormat: { type: 'volume' },
       priceScaleId: '',
-      lastValueVisible: false,
-      priceLineVisible: false,
     });
     volumeSeries.priceScale().applyOptions({
       scaleMargins: { top: 0.78, bottom: 0 },
     });
-    volumeSeries.setData(bars.map((bar) => ({
-      time: bar.time,
-      value: bar.volume,
-      color: bar.close >= bar.open ? palette.volumeUp : palette.volumeDown,
-    })));
-
-    if (Number.isFinite(kijunSignal?.kijunValue)) {
-      kijunLineRef.current = priceSeries.createPriceLine({
-        price: kijunSignal.kijunValue,
-        color: palette.kijunColor,
-        lineWidth: 1,
-        lineStyle: LineStyle.Dashed,
-        axisLabelVisible: true,
-        title: 'Kijun 26',
-      });
-    }
+    volumeSeries.setData(
+      candles.map((item) => ({
+        time: item.time,
+        value: item.volume,
+        color: item.close >= item.open ? colors.volUp : colors.volDown,
+      })),
+    );
 
     priceSeriesRef.current = priceSeries;
     volumeSeriesRef.current = volumeSeries;
     chart.timeScale().fitContent();
-  }, [chartState, chartType, kijunSignal?.kijunValue, theme]);
-
-  const bars = chartState?.bars || [];
-  const lastBar = bars[bars.length - 1] || null;
-  const activeBar = hoveredBar || lastBar;
-  const activeBarIsUp = activeBar ? activeBar.close >= activeBar.open : true;
-  const activeBarChangePct = activeBar && activeBar.open > 0
-    ? ((activeBar.close - activeBar.open) / activeBar.open) * 100
-    : NaN;
-
-  const displayPrice = ticker?.price ?? lastBar?.close ?? NaN;
-  const display24hChange = ticker?.change ?? NaN;
-  const isPositive24h = (display24hChange ?? 0) >= 0;
-  const windowChangePct = chartState?.changePct ?? NaN;
-  const isPositiveWindow = (windowChangePct ?? 0) >= 0;
-  const marketUrl = useMemo(() => getMarketUrl(coin), [coin, getMarketUrl]);
-  const windowLabel = chartState?.config?.label || timeframeId.toUpperCase();
-  const hasKijunValue = Number.isFinite(kijunSignal?.kijunValue);
+  }, [candles, chartType, theme, kijunValue, isWindowPositive]);
 
   return (
-    <div className="coin-detail">
+    <div className="coin-detail-view">
       <section className="hero coin-detail-hero">
-        <div className="hero-copy">
-          <div className="coin-detail-identity">
-            <CoinAvatar symbol={coin.symbol} provider={coin.provider} />
-            <div>
-              <div className="eyebrow hero-eyebrow">
-                {coin.exchange.toUpperCase()} · {coin.instrument}
-              </div>
-              <div className="coin-detail-title-row">
-                <h1>
-                  {coin.name} <span>{coin.symbol}</span>
-                </h1>
-                {kijunSignal?.status === 'yes' && (
-                  <span className="coin-signal-badge">
-                    <Check size={12} /> KJ Today
-                  </span>
-                )}
-                {kijunSignal?.aboveKijun === true && (
-                  <span className="coin-signal-badge">
-                    <ArrowUpRight size={12} /> Above KJ
-                  </span>
-                )}
-              </div>
+        <div className="coin-detail-identity">
+          <CoinAvatar symbol={coin.symbol} provider={coin.provider} />
+          <div>
+            <div className="coin-detail-title-row">
+              <h1>{coin.name} <span>{coin.symbol}</span></h1>
+              {kijunSignal?.status === 'yes' && (
+                <span className="detail-badge detail-badge-green"><Check size={12} /> KJ Today</span>
+              )}
+              {kijunSignal?.aboveKijun === true && (
+                <span className="detail-badge detail-badge-green"><ArrowUpRight size={12} /> Above KJ</span>
+              )}
             </div>
-          </div>
-          <div className="hero-meta">
-            <span><span className="status-dot" /> Live market feed</span>
-            <span className="meta-separator">/</span>
-            <span>{coin.provider === 'coinbase' || coin.provider === 'hyperliquid' ? 'Priced in USD' : 'Priced in USDT'}</span>
-            <span className="meta-separator">/</span>
-            <span className="update-meta"><Clock3 size={13} /> Auto-updates every 30s</span>
+            <p className="coin-detail-meta">
+              {coin.exchange} · {coin.instrument}
+            </p>
           </div>
         </div>
         <div className="hero-actions">
@@ -462,193 +356,148 @@ export function CoinDetailPage({
         </div>
       </section>
 
-      <section className="stats-grid" aria-label={`${coin.symbol} key metrics`}>
-        <article className="stat-card stat-card-primary">
-          <div className="stat-top">
-            <span className="stat-label">CURRENT PRICE</span>
-            <span className="stat-icon"><DollarSign size={16} /></span>
-          </div>
-          <div className="stat-value">{formatPrice(displayPrice)}</div>
+      <section className="stats-grid coin-detail-stats" aria-label="Coin summary">
+        <article className="stat-card">
+          <div className="stat-top"><span className="stat-label">CURRENT PRICE</span></div>
+          <div className="stat-value">{Number.isFinite(currentPrice) ? formatPrice(currentPrice) : '—'}</div>
           <div className="stat-foot">
-            <span className={`stat-foot-dot ${Number.isFinite(display24hChange) ? (isPositive24h ? 'dot-green' : 'dot-red') : ''}`} />
-            {Number.isFinite(display24hChange)
-              ? `${formatPercent(display24hChange)} in last 24h`
-              : `Pair ${coin.instrument}`}
+            <span className="stat-foot-dot dot-green" /> Live from {coin.exchange}
           </div>
         </article>
 
         <article className="stat-card">
-          <div className="stat-top">
-            <span className="stat-label">{windowLabel} CHANGE</span>
-            <span className={`stat-icon ${Number.isFinite(windowChangePct) ? (isPositiveWindow ? 'stat-icon-green' : 'stat-icon-red') : ''}`}>
-              {isPositiveWindow ? <ArrowUpRight size={17} /> : <ArrowDownRight size={17} />}
-            </span>
-          </div>
-          <div className={`stat-value ${Number.isFinite(windowChangePct) ? (isPositiveWindow ? 'stat-value-green' : 'stat-value-red') : ''}`}>
-            {formatSignedPct(windowChangePct, 2)}
+          <div className="stat-top"><span className="stat-label">{timeframeConfig.label} CHANGE</span></div>
+          <div className={`stat-value ${windowStats.change === null ? '' : isWindowPositive ? 'stat-value-green' : 'stat-value-red'}`}>
+            {windowStats.change !== null ? formatPercent(windowStats.change) : '—'}
           </div>
           <div className="stat-foot">
-            <span className={`stat-foot-dot ${Number.isFinite(windowChangePct) ? (isPositiveWindow ? 'dot-green' : 'dot-red') : ''}`} />
-            {chartState ? `${chartState.intervalLabel} candles` : 'Loading window'}
+            <span className={`stat-foot-dot ${isWindowPositive ? 'dot-green' : 'dot-red'}`} />
+            {timeframeConfig.label} window
           </div>
         </article>
 
         <article className="stat-card">
-          <div className="stat-top">
-            <span className="stat-label">24H VOLUME</span>
-            <span className="stat-icon"><BarChart3 size={16} /></span>
-          </div>
+          <div className="stat-top"><span className="stat-label">24H VOLUME</span></div>
           <div className="stat-value">{ticker ? formatCompact(ticker.volume) : '—'}</div>
           <div className="stat-foot">
-            <span className="stat-foot-dot" />
-            {coin.exchange}
+            <span className="stat-foot-dot" /> Quote volume (24h)
           </div>
         </article>
 
         <article className="stat-card">
           <div className="stat-top">
-            <span className="stat-label">{hasKijunValue ? 'KIJUN 26 (1D)' : `${windowLabel} HIGH / LOW`}</span>
-            <span className="stat-icon"><Activity size={16} /></span>
+            <span className="stat-label">{kijunValue !== null ? 'KIJUN 26 (1D)' : `${timeframeConfig.label} HIGH / LOW`}</span>
           </div>
-          <div className="stat-value coin-stat-value-compact">
-            {hasKijunValue
-              ? formatPrice(kijunSignal.kijunValue)
-              : chartState
-                ? `${formatPrice(chartState.high)}`
+          <div className="stat-value stat-time">
+            {kijunValue !== null
+              ? formatPrice(kijunValue)
+              : windowStats.high !== null
+                ? `${formatPrice(windowStats.high)}`
                 : '—'}
           </div>
           <div className="stat-foot">
-            <span className={`stat-foot-dot ${hasKijunValue ? (kijunSignal.aboveKijun ? 'dot-green' : 'dot-red') : ''}`} />
-            {hasKijunValue
-              ? (kijunSignal.aboveKijun ? 'Closed above Kijun' : 'Closed at or below Kijun')
-              : chartState
-                ? `Low ${formatPrice(chartState.low)}`
-                : 'Waiting for chart data'}
+            <span className={`stat-foot-dot ${kijunValue !== null && kijunSignal?.aboveKijun ? 'dot-green' : ''}`} />
+            {kijunValue !== null
+              ? kijunSignal?.aboveKijun
+                ? 'Close 1D above Kijun'
+                : 'Close 1D at/below Kijun'
+              : windowStats.low !== null
+                ? `Low: ${formatPrice(windowStats.low)}`
+                : 'No data'}
           </div>
         </article>
       </section>
 
       <section className="watchlist-panel coin-chart-panel">
-        <div className="panel-heading coin-chart-panel-heading">
-          <div>
-            <div className="panel-title-row">
-              <h2>Price chart</h2>
-              <span className="count-badge">{windowLabel}</span>
-            </div>
-            <p>
-              {chartState
-                ? `${coin.exchange} · ${chartState.intervalLabel} candles for ${coin.instrument} · Scroll to zoom, drag to pan`
-                : 'Loading live market candles...'}
-            </p>
-          </div>
-          <div className="panel-tools coin-chart-toolbar">
-            <div className="timeframe-group chart-type-group" role="group" aria-label="Chart type">
-              <button
-                type="button"
-                className={`timeframe-button chart-type-button ${chartType === 'line' ? 'timeframe-button-active' : ''}`}
-                aria-pressed={chartType === 'line'}
-                title="Line chart"
-                onClick={() => setChartType('line')}
-              >
-                <TrendingUp size={14} />
-                <span>Line</span>
-              </button>
-              <button
-                type="button"
-                className={`timeframe-button chart-type-button ${chartType === 'candles' ? 'timeframe-button-active' : ''}`}
-                aria-pressed={chartType === 'candles'}
-                title="Candlestick chart"
-                onClick={() => setChartType('candles')}
-              >
-                <CandlestickChart size={14} />
-                <span>Candles</span>
-              </button>
-            </div>
-
-            <div className="timeframe-group" role="group" aria-label="Chart timeframe">
-              {TIMEFRAME_OPTIONS.map((option) => (
-                <button
-                  key={option.id}
-                  type="button"
-                  className={`timeframe-button ${timeframeId === option.id ? 'timeframe-button-active' : ''}`}
-                  aria-pressed={timeframeId === option.id}
-                  onClick={() => setTimeframeId(option.id)}
-                >
-                  {option.label}
-                </button>
-              ))}
-            </div>
-
+        <div className="coin-chart-toolbar">
+          <div className="chart-type-group" role="group" aria-label="Chart type">
             <button
               type="button"
-              className={`icon-button refresh-button ${isLoading ? 'is-spinning' : ''}`}
-              title="Refresh chart"
-              aria-label="Refresh chart"
-              onClick={loadCandles}
-              disabled={isLoading}
+              className={`chart-type-button ${chartType === 'line' ? 'is-active' : ''}`}
+              onClick={() => setChartType('line')}
             >
-              <RefreshCw size={16} />
+              Line
+            </button>
+            <button
+              type="button"
+              className={`chart-type-button ${chartType === 'candles' ? 'is-active' : ''}`}
+              onClick={() => setChartType('candles')}
+            >
+              <BarChart3 size={14} /> Candles
             </button>
           </div>
+
+          <div className="timeframe-group" role="group" aria-label="Timeframe">
+            {TIMEFRAME_OPTIONS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={`timeframe-button ${timeframe === item.id ? 'is-active' : ''}`}
+                onClick={() => setTimeframe(item.id)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            className={`icon-button refresh-button ${isLoading ? 'is-spinning' : ''}`}
+            title="Refresh chart"
+            aria-label="Refresh chart"
+            onClick={() => loadCandles(timeframe)}
+            disabled={isLoading}
+          >
+            <RefreshCw size={16} />
+          </button>
         </div>
 
-        <div className="coin-chart-surface">
-          {activeBar && !error && (
-            <div className="chart-ohlc-strip" aria-live="polite">
-              <span className="chart-ohlc-time">{formatOhlcTime(activeBar.time, timeframeId)}</span>
-              <span>O <strong className={activeBarIsUp ? 'change-positive' : 'change-negative'}>{formatPrice(activeBar.open)}</strong></span>
-              <span>H <strong className={activeBarIsUp ? 'change-positive' : 'change-negative'}>{formatPrice(activeBar.high)}</strong></span>
-              <span>L <strong className={activeBarIsUp ? 'change-positive' : 'change-negative'}>{formatPrice(activeBar.low)}</strong></span>
-              <span>C <strong className={activeBarIsUp ? 'change-positive' : 'change-negative'}>{formatPrice(activeBar.close)}</strong></span>
-              {Number.isFinite(activeBarChangePct) && (
-                <span className={activeBarIsUp ? 'change-positive' : 'change-negative'}>
-                  {formatSignedPct(activeBarChangePct, 2)}
+        <div className="chart-ohlc-strip" aria-live="polite">
+          {activeCandle ? (
+            <>
+              <span className="ohlc-time">{formatCandleTime(activeCandle.time, timeframeConfig.isDaily)}</span>
+              <span>O <strong>{formatPrice(activeCandle.open)}</strong></span>
+              <span>H <strong>{formatPrice(activeCandle.high)}</strong></span>
+              <span>L <strong>{formatPrice(activeCandle.low)}</strong></span>
+              <span>C <strong>{formatPrice(activeCandle.close)}</strong></span>
+              <span>V <strong>{formatCompact(activeCandle.volume)}</strong></span>
+              {activeCandleChange !== null && (
+                <span className={activeCandleChange >= 0 ? 'ohlc-pos' : 'ohlc-neg'}>
+                  {formatPercent(activeCandleChange)}
                 </span>
               )}
-              <span>Vol <strong>{formatCompact(activeBar.volume)}</strong></span>
-            </div>
+            </>
+          ) : (
+            <span className="muted-value">Hover the chart to inspect OHLCV values.</span>
           )}
+        </div>
 
-          <div
-            className={`chart-lwc-host ${isLoading && bars.length ? 'is-refreshing' : ''}`}
-            ref={containerRef}
-            style={{ height: `${CHART_HEIGHT}px` }}
-          />
-
-          {error && (
+        <div className="coin-chart-stage">
+          <div ref={chartHostRef} className="chart-lwc-host" />
+          {(isLoading || error) && (
             <div className="coin-chart-overlay">
-              <p>{error}</p>
-              <button type="button" className="button button-secondary" onClick={loadCandles}>
-                Retry
-              </button>
-            </div>
-          )}
-
-          {isLoading && !bars.length && !error && (
-            <div className="coin-chart-overlay">
-              <LoaderCircle className="is-spinning" size={20} />
-              <span>Loading {coin.symbol} chart...</span>
+              {isLoading ? (
+                <><LoaderCircle className="is-spinning" size={20} /> Loading {timeframeConfig.label} candles…</>
+              ) : (
+                <>
+                  <span>{error}</span>
+                  <button type="button" className="button button-secondary" onClick={() => loadCandles(timeframe)}>
+                    Retry
+                  </button>
+                </>
+              )}
             </div>
           )}
         </div>
 
-        <div className="table-footer coin-chart-panel-footer">
+        <div className="table-footer">
           <span>
-            {chartState ? (
-              <>
-                Range <strong>{formatPrice(chartState.low)}</strong> – <strong>{formatPrice(chartState.high)}</strong>
-                {bars.length > 0 && isDailyTimeframe(timeframeId) && (
-                  <>
-                    {' · '}Since <strong>{new Date(bars[0].time * 1000).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}</strong>
-                    {' '}({bars.length} days)
-                  </>
-                )}
-              </>
-            ) : 'Waiting for market candles'}
+            {candles.length} candles · {timeframeConfig.isDaily && windowStats.firstTime
+              ? `Since ${new Date(windowStats.firstTime * 1000).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })} (${windowStats.days} days)`
+              : `Window ${timeframeConfig.label}`}
           </span>
           <span className="footer-source">
-            <span className="status-dot" />
-            Price source <strong>{coin.exchange} API</strong>
+            <span className="status-dot" /> Data source <strong>{coin.exchange}</strong>
           </span>
         </div>
       </section>

@@ -1195,32 +1195,26 @@ tr:hover .row-action, .row-action:focus-visible { opacity: 1; }
   .modal { padding: 20px 18px; border-radius: 20px; }
 }
 
-/* Clickable table rows */
-.watchlist-table tbody tr.clickable-row {
+/* Coin Detail & Price Chart */
+.clickable-row {
   cursor: pointer;
 }
-.asset-link {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: inherit;
-  cursor: pointer;
-  text-align: left;
-  font: inherit;
-}
-.clickable-row:hover .asset-name,
-.asset-link:hover .asset-name {
+.clickable-row:hover .asset-name {
   color: var(--accent-petrol);
 }
 
-/* Coin Detail Page — matches main Coinwatch layout & tokens */
+.coin-detail-view {
+  padding-bottom: 12px;
+}
 .coin-detail-hero {
   align-items: center;
+  padding: 26px 0 22px;
 }
 .coin-detail-identity {
   display: flex;
   align-items: center;
   gap: 16px;
+  min-width: 0;
 }
 .coin-detail-identity .coin-avatar {
   width: 48px;
@@ -1230,105 +1224,101 @@ tr:hover .row-action, .row-action:focus-visible { opacity: 1; }
 }
 .coin-detail-title-row {
   display: flex;
-  align-items: center;
   flex-wrap: wrap;
-  gap: 8px 12px;
+  align-items: center;
+  gap: 10px;
 }
 .coin-detail-title-row h1 {
-  margin: 4px 0 6px;
+  margin: 0;
+  font-size: clamp(24px, 3vw, 32px);
 }
-.coin-signal-badge {
+.coin-detail-meta {
+  margin: 6px 0 0;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+.detail-badge {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   padding: 4px 10px;
   border-radius: 9999px;
-  background: var(--notice-bg);
-  color: var(--notice-fg);
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 700;
 }
-.coin-detail-hero .hero-actions a.button {
-  text-decoration: none;
+.detail-badge-green {
+  background-color: var(--notice-bg);
+  color: var(--accent-forest);
 }
-.coin-stat-value-compact {
-  font-size: 20px;
+.coin-detail-stats {
+  margin-bottom: 20px;
 }
 
 .coin-chart-panel {
-  padding-bottom: 22px;
-}
-.coin-chart-panel-heading {
-  padding-bottom: 18px;
+  padding: 24px 28px 20px;
 }
 .coin-chart-toolbar {
   display: flex;
-  align-items: center;
   flex-wrap: wrap;
-  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 16px;
 }
+.chart-type-group,
 .timeframe-group {
   display: inline-flex;
   align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 9999px;
+  background-color: var(--bg-pill-track);
+}
+.timeframe-group {
   max-width: 100%;
   overflow-x: auto;
   scrollbar-width: none;
-  padding: 4px;
-  border: 1px solid var(--border-control);
-  border-radius: 9999px;
-  background: var(--bg-pill-track);
-  gap: 2px;
 }
 .timeframe-group::-webkit-scrollbar {
   display: none;
 }
+.chart-type-button,
 .timeframe-button {
-  flex: 0 0 auto;
-  min-width: 44px;
-  height: 30px;
-  padding: 0 11px;
+  height: 32px;
+  padding: 0 13px;
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  gap: 5px;
+  gap: 6px;
   border: 0;
   border-radius: 9999px;
   background: transparent;
   color: var(--text-muted);
+  cursor: pointer;
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
-  cursor: pointer;
   transition: background-color 0.15s ease, color 0.15s ease;
 }
-.chart-type-button {
-  min-width: auto;
-  padding: 0 12px;
-}
+.chart-type-button:hover,
 .timeframe-button:hover {
   color: var(--text-ink);
 }
-.timeframe-button-active {
-  background: var(--bg-card);
+.chart-type-button.is-active,
+.timeframe-button.is-active {
+  background-color: var(--bg-card);
   color: var(--text-ink);
   box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
 }
 
-.coin-chart-surface {
-  position: relative;
-  overflow: hidden;
-  padding: 12px 12px 8px;
-  border: 1px solid var(--border-hairline);
-  border-radius: 20px;
-  background-color: var(--bg-card);
-  transition: background-color 0.2s ease, border-color 0.2s ease;
-}
 .chart-ohlc-strip {
+  min-height: 28px;
+  margin-bottom: 10px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 14px;
-  padding: 2px 6px 10px;
+  gap: 14px;
   color: var(--text-muted);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
@@ -1337,63 +1327,68 @@ tr:hover .row-action, .row-action:focus-visible { opacity: 1; }
   color: var(--text-ink);
   font-weight: 600;
 }
-.chart-ohlc-strip strong.change-positive {
-  color: var(--accent-forest);
-}
-.chart-ohlc-strip strong.change-negative {
-  color: var(--accent-crimson);
-}
-.chart-ohlc-time {
+.ohlc-time {
   color: var(--text-ink-soft);
   font-weight: 600;
 }
+.ohlc-pos {
+  color: var(--accent-forest);
+  font-weight: 600;
+}
+.ohlc-neg {
+  color: var(--accent-crimson);
+  font-weight: 600;
+}
+
+.coin-chart-stage {
+  position: relative;
+  width: 100%;
+  min-height: 420px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 16px;
+  overflow: hidden;
+  background-color: var(--bg-surface);
+}
 .chart-lwc-host {
   width: 100%;
-  transition: opacity 0.15s ease;
-}
-.chart-lwc-host.is-refreshing {
-  opacity: 0.65;
+  height: 420px;
 }
 .coin-chart-overlay {
   position: absolute;
   inset: 0;
-  z-index: 3;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 12px;
-  background-color: var(--bg-card);
-  color: var(--text-muted);
+  padding: 20px;
+  background-color: color-mix(in srgb, var(--bg-surface), transparent 14%);
+  backdrop-filter: blur(2px);
+  color: var(--text-ink-soft);
   font-size: 13px;
-}
-.coin-chart-overlay p {
-  margin: 0;
-}
-
-.coin-chart-panel-footer {
-  margin-top: 16px;
+  font-weight: 500;
+  text-align: center;
 }
 
 @media (max-width: 600px) {
+  .coin-detail-hero {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 16px;
+  }
   .coin-detail-hero .hero-actions {
-    flex-wrap: wrap;
-  }
-  .coin-chart-surface {
-    padding: 10px 8px 6px;
-    border-radius: 16px;
-  }
-  .coin-chart-toolbar {
     width: 100%;
-    justify-content: space-between;
   }
-  .timeframe-button {
-    min-width: 38px;
-    padding: 0 9px;
+  .coin-chart-panel {
+    padding: 18px 14px 16px;
   }
   .chart-ohlc-strip {
-    gap: 4px 10px;
+    gap: 10px;
     font-size: 11px;
   }
+  .coin-chart-stage,
+  .chart-lwc-host {
+    min-height: 340px;
+    height: 340px;
+  }
 }
-
