@@ -95,7 +95,7 @@ async function fetchIndividualMarketPrice(market, fetchImplementation) {
       fetchImplementation,
     );
     const ticker = result.data?.[0];
-    if (result.code !== '0' || !ticker) throw new Error('OKX không trả về ticker');
+    if (result.code !== '0' || !ticker) throw new Error('OKX did not return a ticker');
     const price = Number(ticker.last);
     const open = Number(ticker.open24h);
     return normalizeTicker(
