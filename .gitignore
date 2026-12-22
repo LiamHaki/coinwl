@@ -5,3 +5,4 @@ dist/
 !.env.example
 .kijun-secrets.json
 pnpm-debug.log*
+public/assets/aistudio/
