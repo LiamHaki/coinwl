@@ -139,7 +139,7 @@ function KijunSignal({ signal }) {
   if (signal.status === 'yes') {
     return (
       <span className="kijun-signal kijun-signal-positive" aria-label="YES: nến 1D xanh cắt lên Kijun" title="Nến xanh: close > open; đáy nến dưới Kijun và giá đóng cửa trên Kijun">
-        <Check size={14} /> YES
+        <Check size={15} />
       </span>
     );
   }
@@ -178,7 +178,7 @@ function AboveKijunSignal({ signal }) {
       : 'Giá đóng nến 1D nằm trên Kijun';
     return (
       <span className="kijun-signal kijun-signal-positive" aria-label="YES: giá đóng nến 1D nằm trên Kijun" title={tip}>
-        <Check size={14} /> YES
+        <Check size={15} />
       </span>
     );
   }
@@ -1562,7 +1562,6 @@ function App() {
                       <td className="price-cell">{ticker ? formatPrice(ticker.price) : <span className="muted-value">—</span>}</td>
                       <td>
                         <span className={`change-pill ${ticker ? (isPositive ? 'change-positive' : 'change-negative') : 'change-neutral'}`}>
-                          {ticker && (isPositive ? <ArrowUpRight size={13} /> : <ArrowDownRight size={13} />)}
                           {ticker ? formatPercent(ticker.change) : '—'}
                         </span>
                       </td>
@@ -1738,7 +1737,6 @@ function App() {
                       <td className="price-cell">{ticker ? formatPrice(ticker.price) : <span className="muted-value">—</span>}</td>
                       <td>
                         <span className={`change-pill ${ticker ? (isPositive ? 'change-positive' : 'change-negative') : 'change-neutral'}`}>
-                          {ticker && (isPositive ? <ArrowUpRight size={13} /> : <ArrowDownRight size={13} />)}
                           {ticker ? formatPercent(ticker.change) : '—'}
                         </span>
                       </td>
