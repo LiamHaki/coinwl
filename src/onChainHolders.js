@@ -131,6 +131,17 @@ const NATIVE_LIVE_SOURCES = {
 
 const CHAIN_PRIORITY = ['ethereum', 'solana', 'avalanche', 'mantle', 'base', 'arbitrum', 'optimism', 'bsc', 'polygon'];
 
+export const GOLDRUSH_SUPPORTED_CHAINS = new Set([
+  'ethereum',
+  'arbitrum',
+  'base',
+  'optimism',
+  'polygon',
+  'bsc',
+  'avalanche',
+  'mantle',
+]);
+
 export function normalizeOnChainSymbol(symbol) {
   const upper = String(symbol || '').trim().toUpperCase();
   if (/^K[A-Z]{2,}$/.test(upper)) return upper.slice(1);

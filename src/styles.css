@@ -2439,6 +2439,12 @@ tr:hover .row-action, .row-action:focus-visible { opacity: 1; }
   font-size: 12px;
   font-weight: 600;
 }
+.onchain-delta-loading {
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  opacity: 0.72;
+}
 .onchain-exits {
   display: flex;
   align-items: center;

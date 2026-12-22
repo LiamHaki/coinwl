@@ -22,6 +22,7 @@ import {
   getNativeRichListInfo,
   getSupportedContracts,
   getTodayIso,
+  GOLDRUSH_SUPPORTED_CHAINS,
   shortenAddress,
   subtractDaysIso,
 } from './onChainHolders';
@@ -54,6 +55,7 @@ export default function CoinOnChainSection({ coin, metadata, isLoadingMetadata }
 
   const [currentSnapshot, setCurrentSnapshot] = useState(null);
   const [historicalSnapshots, setHistoricalSnapshots] = useState({ d1: null, d7: null, d30: null, custom: null });
+  const [periodLoading, setPeriodLoading] = useState({ d1: false, d7: false, d30: false });
   const [dataSource, setDataSource] = useState(''); // 'goldrush' | 'ethplorer' | 'routescan' | 'rugcheck' | ''
   const [goldrushNote, setGoldrushNote] = useState('');
   const [isUsingWrappedProxy, setIsUsingWrappedProxy] = useState(false);
@@ -97,9 +99,21 @@ export default function CoinOnChainSection({ coin, metadata, isLoadingMetadata }
     const requestId = requestIdRef.current + 1;
     requestIdRef.current = requestId;
     setIsLoading(true);
+    setPeriodLoading({ d1: false, d7: false, d30: false });
     setError('');
     setGoldrushNote('');
     setIsUsingWrappedProxy(false);
+
+    const isTransientGrError = (err) => /\b(502|504|554)\b|timed out/i.test(String(err?.message || ''));
+    const fetchGrWithRetry = async (chain, addr, dateStr) => {
+      try {
+        return await fetchGoldRushHolders(chain, addr, dateStr, { pageSize: 30, bypassCache });
+      } catch (err) {
+        if (!isTransientGrError(err)) throw err;
+        await new Promise((resolve) => window.setTimeout(resolve, 700));
+        return fetchGoldRushHolders(chain, addr, dateStr, { pageSize: 30, bypassCache });
+      }
+    };
 
     try {
       // 1. Direct native L1 accounts (ETH, AVAX, MNT) via Routescan free API
@@ -118,43 +132,49 @@ export default function CoinOnChainSection({ coin, metadata, isLoadingMetadata }
       const usingProxy = !activeContract && nativeLiveSource?.kind === 'wrapped-erc20';
 
       if (targetChain && targetAddress) {
-        // 2. Try zero-DB GoldRush proxy first (gives 24H / 7D / 30D / Custom historical deltas)
-        const today = getTodayIso();
-        let grErrorNote = '';
-        const grCurrent = await fetchGoldRushHolders(targetChain, targetAddress, '', {
-          pageSize: 30,
-          bypassCache,
-        }).catch((err) => {
-          grErrorNote = err?.message || 'GoldRush proxy request failed';
-          return { snapshot: null, unavailable: true };
-        });
-        if (requestIdRef.current !== requestId) return;
-        if (grErrorNote) {
-          setGoldrushNote(grErrorNote);
-        } else if (grCurrent.unavailable && grCurrent.reason) {
-          setGoldrushNote(grCurrent.reason);
-        }
-
-        if (!grCurrent.unavailable && grCurrent.snapshot) {
-          setCurrentSnapshot(grCurrent.snapshot);
-          setDataSource('goldrush');
-          setIsUsingWrappedProxy(usingProxy);
-          setIsLoading(false);
-
-          const [r1, r7, r30] = await Promise.all([
-            fetchGoldRushHolders(targetChain, targetAddress, subtractDaysIso(today, 1), { pageSize: 30, bypassCache }).catch(() => null),
-            fetchGoldRushHolders(targetChain, targetAddress, subtractDaysIso(today, 7), { pageSize: 30, bypassCache }).catch(() => null),
-            fetchGoldRushHolders(targetChain, targetAddress, subtractDaysIso(today, 30), { pageSize: 30, bypassCache }).catch(() => null),
-          ]);
+        // 2. Try zero-DB GoldRush proxy first on supported chains (skip Solana SPL: GoldRush returns 501).
+        if (GOLDRUSH_SUPPORTED_CHAINS.has(targetChain)) {
+          const today = getTodayIso();
+          let grErrorNote = '';
+          const grCurrent = await fetchGrWithRetry(targetChain, targetAddress, '').catch((err) => {
+            grErrorNote = err?.message || 'GoldRush proxy request failed';
+            return { snapshot: null, unavailable: true };
+          });
           if (requestIdRef.current !== requestId) return;
+          if (grErrorNote) {
+            setGoldrushNote(grErrorNote);
+          } else if (grCurrent.unavailable && grCurrent.reason) {
+            setGoldrushNote(grCurrent.reason);
+          }
 
-          setHistoricalSnapshots((prev) => ({
-            ...prev,
-            d1: r1?.snapshot || null,
-            d7: r7?.snapshot || null,
-            d30: r30?.snapshot || null,
-          }));
-          return;
+          if (!grCurrent.unavailable && grCurrent.snapshot) {
+            setCurrentSnapshot(grCurrent.snapshot);
+            setHistoricalSnapshots({ d1: null, d7: null, d30: null, custom: null });
+            setDataSource('goldrush');
+            setIsUsingWrappedProxy(usingProxy);
+            setIsLoading(false);
+
+            // Fetch 24H → 7D → 30D sequentially to avoid GoldRush's DB connection-pool timeouts (HTTP 554/504).
+            const periods = [
+              { key: 'd1', date: subtractDaysIso(today, 1) },
+              { key: 'd7', date: subtractDaysIso(today, 7) },
+              { key: 'd30', date: subtractDaysIso(today, 30) },
+            ];
+            setPeriodLoading({ d1: true, d7: true, d30: true });
+
+            for (const period of periods) {
+              if (requestIdRef.current !== requestId) return;
+              const res = await fetchGrWithRetry(targetChain, targetAddress, period.date).catch(() => null);
+              if (requestIdRef.current !== requestId) return;
+              if (res?.snapshot) {
+                setHistoricalSnapshots((prev) => ({ ...prev, [period.key]: res.snapshot }));
+              }
+              setPeriodLoading((prev) => ({ ...prev, [period.key]: false }));
+            }
+            return;
+          }
+        } else if (targetChain === 'solana') {
+          setGoldrushNote('GoldRush does not support Solana SPL historical holders yet.');
         }
 
         // 3. Free live fallback by chain (zero API key, zero database, CORS enabled)
@@ -304,7 +324,8 @@ export default function CoinOnChainSection({ coin, metadata, isLoadingMetadata }
     }, 1500);
   };
 
-  const renderDeltaCell = (entry) => {
+  const renderDeltaCell = (entry, isColLoading = false) => {
+    if (isColLoading && !entry) return <span className="onchain-delta-loading">Loading…</span>;
     if (!entry) return <span className="muted-value">—</span>;
     if (entry.isNew) return <span className="onchain-new-flag">New</span>;
     if (!Number.isFinite(entry.deltaBalance)) return <span className="muted-value">—</span>;
@@ -588,17 +609,17 @@ export default function CoinOnChainSection({ coin, metadata, isLoadingMetadata }
                           {Number.isFinite(row.share) ? `${row.share.toFixed(2)}%` : '—'}
                         </td>
                         {hasHistoricalDeltas && (rangeId === 'custom' ? (
-                          <td className="onchain-col-num">{renderDeltaCell(row)}</td>
+                          <td className="onchain-col-num">{renderDeltaCell(row, isLoadingCustom)}</td>
                         ) : (
                           <>
                             <td className="onchain-col-num">
-                              {renderDeltaCell(periodMaps?.d1?.get(row.address.toLowerCase()))}
+                              {renderDeltaCell(periodMaps?.d1?.get(row.address.toLowerCase()), periodLoading.d1)}
                             </td>
                             <td className="onchain-col-num">
-                              {renderDeltaCell(periodMaps?.d7?.get(row.address.toLowerCase()))}
+                              {renderDeltaCell(periodMaps?.d7?.get(row.address.toLowerCase()), periodLoading.d7)}
                             </td>
                             <td className="onchain-col-num">
-                              {renderDeltaCell(periodMaps?.d30?.get(row.address.toLowerCase()))}
+                              {renderDeltaCell(periodMaps?.d30?.get(row.address.toLowerCase()), periodLoading.d30)}
                             </td>
                           </>
                         ))}
