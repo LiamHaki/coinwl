@@ -142,6 +142,30 @@ export const GOLDRUSH_SUPPORTED_CHAINS = new Set([
   'mantle',
 ]);
 
+export const MULTICALL3_ADDRESS = '0xcA11bde05977b3631167028862bE2a173976CA11';
+
+export const DRPC_ARCHIVE_RPCS = {
+  ethereum: 'https://eth.drpc.org',
+  arbitrum: 'https://arbitrum.drpc.org',
+  base: 'https://base.drpc.org',
+  optimism: 'https://optimism.drpc.org',
+  polygon: 'https://polygon.drpc.org',
+  bsc: 'https://bsc.drpc.org',
+  avalanche: 'https://avax.drpc.org',
+  mantle: 'https://mantle.drpc.org',
+};
+
+const CHAIN_AVG_BLOCK_SECONDS = {
+  ethereum: 12,
+  arbitrum: 0.25,
+  base: 2,
+  optimism: 2,
+  polygon: 2.1,
+  bsc: 3,
+  avalanche: 2,
+  mantle: 2,
+};
+
 export function normalizeOnChainSymbol(symbol) {
   const upper = String(symbol || '').trim().toUpperCase();
   if (/^K[A-Z]{2,}$/.test(upper)) return upper.slice(1);
@@ -402,6 +426,201 @@ export async function fetchRoutescanNativeHolders(
     chain,
     contractAddress: '',
     totalSupply,
+    holders,
+  };
+
+  writeCache(cacheKey, snapshot);
+  return snapshot;
+}
+
+async function rpcRequest(rpcUrl, method, params, fetchImplementation) {
+  const res = await fetchImplementation(rpcUrl, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+  });
+  if (!res.ok) throw new Error(`RPC HTTP ${res.status}`);
+  const json = await res.json();
+  if (json?.error) throw new Error(json.error.message || 'RPC error');
+  return json.result;
+}
+
+async function getBlockTimestamp(rpcUrl, blockNumber, fetchImplementation) {
+  const blockHex = `0x${blockNumber.toString(16)}`;
+  const block = await rpcRequest(rpcUrl, 'eth_getBlockByNumber', [blockHex, false], fetchImplementation);
+  if (!block?.timestamp) throw new Error('Missing block timestamp');
+  return Number.parseInt(block.timestamp, 16);
+}
+
+async function findBlockByTimestamp(chain, rpcUrl, targetTimestampSec, dateKey, fetchImplementation) {
+  const blockCacheKey = `blk:${chain}:${dateKey}`;
+  const cachedBlock = readCache(blockCacheKey, PAST_TTL_MS);
+  if (Number.isInteger(cachedBlock) && cachedBlock > 0) return cachedBlock;
+
+  const latestBlock = await rpcRequest(rpcUrl, 'eth_getBlockByNumber', ['latest', false], fetchImplementation);
+  const latestNum = Number.parseInt(latestBlock?.number, 16);
+  const latestTs = Number.parseInt(latestBlock?.timestamp, 16);
+  if (!Number.isFinite(latestNum) || !Number.isFinite(latestTs)) {
+    throw new Error('Unable to read latest block');
+  }
+  if (targetTimestampSec >= latestTs) return latestNum;
+
+  const avgBlockSec = CHAIN_AVG_BLOCK_SECONDS[chain] || 2;
+  const estBlocksBack = Math.max(1, Math.floor((latestTs - targetTimestampSec) / avgBlockSec));
+  let lo = Math.max(1, latestNum - Math.floor(estBlocksBack * 1.6) - 500);
+  let hi = Math.min(latestNum, Math.max(lo + 1, latestNum - Math.floor(estBlocksBack * 0.5) + 500));
+
+  // Ensure lo is actually <= targetTimestampSec
+  let loTs = await getBlockTimestamp(rpcUrl, lo, fetchImplementation);
+  while (lo > 1 && loTs > targetTimestampSec) {
+    hi = lo;
+    lo = Math.max(1, lo - Math.max(estBlocksBack, 5000));
+    loTs = await getBlockTimestamp(rpcUrl, lo, fetchImplementation);
+  }
+
+  let hiTs = await getBlockTimestamp(rpcUrl, hi, fetchImplementation);
+  if (hiTs < targetTimestampSec) {
+    hi = latestNum;
+  }
+
+  let best = lo;
+  while (lo <= hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    const midTs = await getBlockTimestamp(rpcUrl, mid, fetchImplementation);
+    if (midTs <= targetTimestampSec) {
+      best = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+
+  writeCache(blockCacheKey, best);
+  return best;
+}
+
+function padHex64(hex) {
+  return hex.replace(/^0x/i, '').toLowerCase().padStart(64, '0');
+}
+
+function encodeMulticallBalanceOf(contractAddress, holderAddresses) {
+  const n = holderAddresses.length;
+  const targetWord = padHex64(contractAddress);
+  const allowFailureWord = padHex64('1');
+  const bytesOffsetWord = padHex64('60');
+  const bytesLenWord = padHex64('24');
+
+  const offsets = [];
+  const structs = [];
+  for (let i = 0; i < n; i += 1) {
+    offsets.push(padHex64((n * 32 + i * 192).toString(16)));
+    const holderHex = holderAddresses[i].replace(/^0x/i, '').toLowerCase().padStart(40, '0');
+    const callDataPadded = `70a08231${'0'.repeat(24)}${holderHex}${'0'.repeat(56)}`;
+    structs.push(targetWord, allowFailureWord, bytesOffsetWord, bytesLenWord, callDataPadded);
+  }
+
+  return `0x82ad56cb${padHex64('20')}${padHex64(n.toString(16))}${offsets.join('')}${structs.join('')}`;
+}
+
+function decodeMulticallBalanceOf(resultHex, count) {
+  const hex = String(resultHex || '').replace(/^0x/i, '');
+  if (hex.length < 128) throw new Error('Invalid Multicall3 response');
+  const readWord = (wordIndex) => hex.slice(wordIndex * 64, (wordIndex + 1) * 64);
+  const len = Number.parseInt(readWord(1), 16);
+  const balances = [];
+
+  for (let i = 0; i < Math.min(len, count); i += 1) {
+    const structOffsetBytes = Number.parseInt(readWord(2 + i), 16);
+    const structWord = 2 + Math.floor(structOffsetBytes / 32);
+    const success = Number.parseInt(readWord(structWord), 16) === 1;
+    if (!success) {
+      balances.push(null);
+      continue;
+    }
+    const bytesOffsetBytes = Number.parseInt(readWord(structWord + 1), 16);
+    const bytesWord = structWord + Math.floor(bytesOffsetBytes / 32);
+    const bytesLen = Number.parseInt(readWord(bytesWord), 16);
+    if (bytesLen < 32) {
+      balances.push(null);
+      continue;
+    }
+    const valHex = readWord(bytesWord + 1);
+    balances.push(valHex ? BigInt(`0x${valHex}`) : null);
+  }
+  return balances;
+}
+
+/**
+ * Fetches historical balances for a known list of holder addresses using 1 batched Multicall3
+ * eth_call against a free archive RPC (drpc.org) at the block matching targetDate.
+ */
+export async function fetchMulticallHistoricalHolders(
+  chain,
+  contractAddress,
+  currentSnapshot,
+  targetDate,
+  { bypassCache = false, fetchImplementation = fetch } = {},
+) {
+  const rpcUrl = DRPC_ARCHIVE_RPCS[chain];
+  if (!rpcUrl) throw new Error(`No archive RPC configured for ${chain}.`);
+  const holdersList = (currentSnapshot?.holders || []).filter((h) => /^0x[a-fA-F0-9]{40}$/.test(h.address));
+  if (!holdersList.length) return null;
+
+  const normalizedContract = String(contractAddress || '').trim().toLowerCase();
+  const cacheKey = `mc3:${chain}:${normalizedContract}:${targetDate}:${holdersList.length}`;
+  if (!bypassCache) {
+    const cached = readCache(cacheKey, PAST_TTL_MS);
+    if (cached) return cached;
+  }
+
+  const decCacheKey = `dec:${chain}:${normalizedContract}`;
+  let decimals = readCache(decCacheKey, PAST_TTL_MS);
+  if (!Number.isInteger(decimals)) {
+    decimals = await fetchErc20Decimals(rpcUrl, normalizedContract, fetchImplementation);
+    if (Number.isInteger(decimals)) writeCache(decCacheKey, decimals);
+  }
+  const resolvedDecimals = Number.isInteger(decimals) ? decimals : 18;
+  const scale = 10 ** resolvedDecimals;
+
+  const targetTs = Math.floor(Date.parse(`${targetDate}T23:59:59Z`) / 1000);
+  const blockNumber = await findBlockByTimestamp(chain, rpcUrl, targetTs, targetDate, fetchImplementation);
+  const blockHex = `0x${blockNumber.toString(16)}`;
+  const callData = encodeMulticallBalanceOf(
+    normalizedContract,
+    holdersList.map((h) => h.address),
+  );
+
+  const rawResult = await rpcRequest(
+    rpcUrl,
+    'eth_call',
+    [{ to: MULTICALL3_ADDRESS, data: callData }, blockHex],
+    fetchImplementation,
+  );
+  const rawBalances = decodeMulticallBalanceOf(rawResult, holdersList.length);
+
+  const holders = holdersList
+    .map((item, idx) => {
+      const rawBal = rawBalances[idx];
+      if (rawBal === null || rawBal === undefined) return null;
+      const balance = Number(rawBal) / scale;
+      if (!Number.isFinite(balance)) return null;
+      return {
+        address: item.address,
+        balance,
+        share: currentSnapshot?.totalSupply && currentSnapshot.totalSupply > 0
+          ? (balance / currentSnapshot.totalSupply) * 100
+          : null,
+        label: item.label || '',
+      };
+    })
+    .filter(Boolean);
+
+  const snapshot = {
+    snapshotDate: targetDate,
+    capturedAt: new Date().toISOString(),
+    chain,
+    contractAddress: normalizedContract,
+    totalSupply: currentSnapshot?.totalSupply ?? null,
     holders,
   };
 

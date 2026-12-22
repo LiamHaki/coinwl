@@ -2415,6 +2415,43 @@ tr:hover .row-action, .row-action:focus-visible { opacity: 1; }
 .onchain-balance-cell {
   font-weight: 600;
 }
+.onchain-inline-usd {
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+.onchain-delta-bar {
+  position: relative;
+  display: block;
+  width: 100%;
+  min-width: 84px;
+  height: 6px;
+  margin-top: 6px;
+  border-radius: 9999px;
+  background-color: var(--progress-track);
+}
+.onchain-delta-fill {
+  display: block;
+  height: 100%;
+  border-radius: 9999px;
+  background-color: var(--progress-fill);
+}
+.onchain-delta-bar.is-neg .onchain-delta-fill {
+  background-color: var(--accent-crimson);
+}
+.onchain-delta-thumb {
+  position: absolute;
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  transform: translate(-50%, -50%);
+  border: 2px solid var(--progress-fill);
+  border-radius: 9999px;
+  background-color: var(--bg-card);
+}
+.onchain-delta-bar.is-neg .onchain-delta-thumb {
+  border-color: var(--accent-crimson);
+}
 .onchain-delta {
   display: inline-flex;
   flex-direction: column;

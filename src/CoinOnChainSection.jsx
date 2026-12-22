@@ -8,9 +8,11 @@ import {
   Search,
 } from 'lucide-react';
 import {
+  DRPC_ARCHIVE_RPCS,
   computeHolderDeltas,
   fetchGoldRushHolders,
   fetchLiveEthereumHolders,
+  fetchMulticallHistoricalHolders,
   fetchRoutescanErc20Holders,
   fetchRoutescanNativeHolders,
   fetchRugCheckSolanaHolders,
@@ -41,7 +43,7 @@ const SOURCE_LABELS = {
   rugcheck: 'RugCheck free API (live)',
 };
 
-export default function CoinOnChainSection({ coin, metadata, isLoadingMetadata }) {
+export default function CoinOnChainSection({ coin, metadata, isLoadingMetadata, currentPrice }) {
   const contracts = useMemo(() => getSupportedContracts(metadata), [metadata]);
   const nativeLiveSource = useMemo(() => getNativeLiveSource(coin.symbol), [coin.symbol]);
   const nativeRichList = useMemo(() => getNativeRichListInfo(coin.symbol, metadata), [coin.symbol, metadata]);
@@ -77,12 +79,12 @@ export default function CoinOnChainSection({ coin, metadata, isLoadingMetadata }
 
   const fetchEthereumWithFallback = useCallback(async (address, bypassCache) => {
     try {
-      const snapshot = await fetchLiveEthereumHolders(address, { limit: 30, bypassCache });
+      const snapshot = await fetchLiveEthereumHolders(address, { limit: 100, bypassCache });
       if (snapshot?.holders?.length) return { snapshot, source: 'ethplorer' };
     } catch {
       // Fallback to Routescan if Ethplorer rate-limits or fails
     }
-    const snapshot = await fetchRoutescanErc20Holders('ethereum', address, { limit: 30, bypassCache });
+    const snapshot = await fetchRoutescanErc20Holders('ethereum', address, { limit: 100, bypassCache });
     return { snapshot, source: 'routescan' };
   }, []);
 
@@ -107,18 +109,45 @@ export default function CoinOnChainSection({ coin, metadata, isLoadingMetadata }
     const isTransientGrError = (err) => /\b(502|503|504|554)\b|timed out/i.test(String(err?.message || ''));
     const fetchGrWithRetry = async (chain, addr, dateStr) => {
       try {
-        return await fetchGoldRushHolders(chain, addr, dateStr, { pageSize: 30, bypassCache });
+        return await fetchGoldRushHolders(chain, addr, dateStr, { pageSize: 100, bypassCache });
       } catch (err) {
         if (!isTransientGrError(err)) throw err;
         await new Promise((resolve) => window.setTimeout(resolve, 700));
-        return fetchGoldRushHolders(chain, addr, dateStr, { pageSize: 30, bypassCache });
+        return fetchGoldRushHolders(chain, addr, dateStr, { pageSize: 100, bypassCache });
       }
+    };
+
+    const loadMulticallPeriods = async (chain, addr, baseSnapshot) => {
+      if (!DRPC_ARCHIVE_RPCS[chain] || !baseSnapshot?.holders?.length) return;
+      const today = getTodayIso();
+      const periods = [
+        { key: 'd1', date: subtractDaysIso(today, 1) },
+        { key: 'd7', date: subtractDaysIso(today, 7) },
+        { key: 'd30', date: subtractDaysIso(today, 30) },
+      ];
+      setPeriodLoading({ d1: true, d7: true, d30: true });
+
+      await Promise.all(periods.map(async (period) => {
+        try {
+          const snap = await fetchMulticallHistoricalHolders(chain, addr, baseSnapshot, period.date, { bypassCache });
+          if (requestIdRef.current !== requestId) return;
+          if (snap) {
+            setHistoricalSnapshots((prev) => ({ ...prev, [period.key]: snap }));
+          }
+        } catch (err) {
+          console.error(`Multicall ${period.key} failed:`, err);
+        } finally {
+          if (requestIdRef.current === requestId) {
+            setPeriodLoading((prev) => ({ ...prev, [period.key]: false }));
+          }
+        }
+      }));
     };
 
     try {
       // 1. Direct native L1 accounts (ETH, AVAX, MNT) via Routescan free API
       if (!activeContract && nativeLiveSource?.kind === 'routescan-native') {
-        const snapshot = await fetchRoutescanNativeHolders(nativeLiveSource, { limit: 30, bypassCache });
+        const snapshot = await fetchRoutescanNativeHolders(nativeLiveSource, { limit: 100, bypassCache });
         if (requestIdRef.current !== requestId) return;
         setCurrentSnapshot(snapshot);
         setHistoricalSnapshots({ d1: null, d7: null, d30: null, custom: null });
@@ -132,9 +161,8 @@ export default function CoinOnChainSection({ coin, metadata, isLoadingMetadata }
       const usingProxy = !activeContract && nativeLiveSource?.kind === 'wrapped-erc20';
 
       if (targetChain && targetAddress) {
-        // 2. Try zero-DB GoldRush proxy first on supported chains (skip Solana SPL: GoldRush returns 501).
+        // 2. Try zero-DB GoldRush proxy first for current Top 100 on supported chains (skip Solana SPL: GoldRush returns 501).
         if (GOLDRUSH_SUPPORTED_CHAINS.has(targetChain)) {
-          const today = getTodayIso();
           let grErrorNote = '';
           const grCurrent = await fetchGrWithRetry(targetChain, targetAddress, '').catch((err) => {
             grErrorNote = err?.message || 'GoldRush proxy request failed';
@@ -144,7 +172,7 @@ export default function CoinOnChainSection({ coin, metadata, isLoadingMetadata }
           if (grErrorNote) {
             setGoldrushNote(grErrorNote);
           } else if (grCurrent.unavailable && grCurrent.reason) {
-            setGoldrushNote(grCurrent.reason);
+            setGoldrushNote(grErrorNote || grCurrent.reason);
           }
 
           if (!grCurrent.unavailable && grCurrent.snapshot) {
@@ -153,24 +181,7 @@ export default function CoinOnChainSection({ coin, metadata, isLoadingMetadata }
             setDataSource('goldrush');
             setIsUsingWrappedProxy(usingProxy);
             setIsLoading(false);
-
-            // Fetch 24H → 7D → 30D sequentially to avoid GoldRush's DB connection-pool timeouts (HTTP 554/504).
-            const periods = [
-              { key: 'd1', date: subtractDaysIso(today, 1) },
-              { key: 'd7', date: subtractDaysIso(today, 7) },
-              { key: 'd30', date: subtractDaysIso(today, 30) },
-            ];
-            setPeriodLoading({ d1: true, d7: true, d30: true });
-
-            for (const period of periods) {
-              if (requestIdRef.current !== requestId) return;
-              const res = await fetchGrWithRetry(targetChain, targetAddress, period.date).catch(() => null);
-              if (requestIdRef.current !== requestId) return;
-              if (res?.snapshot) {
-                setHistoricalSnapshots((prev) => ({ ...prev, [period.key]: res.snapshot }));
-              }
-              setPeriodLoading((prev) => ({ ...prev, [period.key]: false }));
-            }
+            await loadMulticallPeriods(targetChain, targetAddress, grCurrent.snapshot);
             return;
           }
         } else if (targetChain === 'solana') {
@@ -185,11 +196,13 @@ export default function CoinOnChainSection({ coin, metadata, isLoadingMetadata }
           setHistoricalSnapshots({ d1: null, d7: null, d30: null, custom: null });
           setDataSource(source);
           setIsUsingWrappedProxy(usingProxy);
+          setIsLoading(false);
+          await loadMulticallPeriods(targetChain, targetAddress, snapshot);
           return;
         }
 
         if (targetChain === 'solana') {
-          const snapshot = await fetchRugCheckSolanaHolders(targetAddress, { limit: 30, bypassCache });
+          const snapshot = await fetchRugCheckSolanaHolders(targetAddress, { limit: 100, bypassCache });
           if (requestIdRef.current !== requestId) return;
           setCurrentSnapshot(snapshot);
           setHistoricalSnapshots({ d1: null, d7: null, d30: null, custom: null });
@@ -199,12 +212,14 @@ export default function CoinOnChainSection({ coin, metadata, isLoadingMetadata }
         }
 
         if (targetChain === 'avalanche' || targetChain === 'mantle') {
-          const snapshot = await fetchRoutescanErc20Holders(targetChain, targetAddress, { limit: 30, bypassCache });
+          const snapshot = await fetchRoutescanErc20Holders(targetChain, targetAddress, { limit: 100, bypassCache });
           if (requestIdRef.current !== requestId) return;
           setCurrentSnapshot(snapshot);
           setHistoricalSnapshots({ d1: null, d7: null, d30: null, custom: null });
           setDataSource('routescan');
           setIsUsingWrappedProxy(false);
+          setIsLoading(false);
+          await loadMulticallPeriods(targetChain, targetAddress, snapshot);
           return;
         }
       }
@@ -231,32 +246,33 @@ export default function CoinOnChainSection({ coin, metadata, isLoadingMetadata }
   const loadCustomRange = useCallback(async () => {
     const targetChain = activeContract?.chain || (isUsingWrappedProxy ? nativeLiveSource?.chain : '');
     const targetAddress = activeContract?.address || (isUsingWrappedProxy ? nativeLiveSource?.contractAddress : '');
-    if (!targetChain || !targetAddress || dataSource !== 'goldrush') return;
+    if (!targetChain || !targetAddress || !DRPC_ARCHIVE_RPCS[targetChain] || !currentSnapshot) return;
     if (!customFrom || !customTo || customFrom >= customTo) return;
     setIsLoadingCustom(true);
     try {
-      const [endRes, startRes] = await Promise.all([
-        fetchGoldRushHolders(targetChain, targetAddress, customTo, { pageSize: 30 }),
-        fetchGoldRushHolders(targetChain, targetAddress, customFrom, { pageSize: 30 }),
+      const today = getTodayIso();
+      const [endSnap, startSnap] = await Promise.all([
+        customTo >= today
+          ? Promise.resolve(currentSnapshot)
+          : fetchMulticallHistoricalHolders(targetChain, targetAddress, currentSnapshot, customTo),
+        fetchMulticallHistoricalHolders(targetChain, targetAddress, currentSnapshot, customFrom),
       ]);
       setHistoricalSnapshots((prev) => ({
         ...prev,
-        custom: endRes?.snapshot && startRes?.snapshot
-          ? { end: endRes.snapshot, start: startRes.snapshot }
-          : null,
+        custom: endSnap && startSnap ? { end: endSnap, start: startSnap } : null,
       }));
     } catch (err) {
       console.error('Unable to load custom range holders:', err);
     } finally {
       setIsLoadingCustom(false);
     }
-  }, [activeContract, customFrom, customTo, dataSource, isUsingWrappedProxy, nativeLiveSource]);
+  }, [activeContract, currentSnapshot, customFrom, customTo, isUsingWrappedProxy, nativeLiveSource]);
 
   useEffect(() => {
-    if (rangeId === 'custom' && dataSource === 'goldrush') {
+    if (rangeId === 'custom' && currentSnapshot && DRPC_ARCHIVE_RPCS[activeContract?.chain || (isUsingWrappedProxy ? nativeLiveSource?.chain : '')]) {
       loadCustomRange();
     }
-  }, [dataSource, loadCustomRange, rangeId]);
+  }, [activeContract, currentSnapshot, isUsingWrappedProxy, loadCustomRange, nativeLiveSource, rangeId]);
 
   const activeEndSnapshot = rangeId === 'custom' && historicalSnapshots.custom?.end
     ? historicalSnapshots.custom.end
@@ -276,7 +292,7 @@ export default function CoinOnChainSection({ coin, metadata, isLoadingMetadata }
   );
 
   const periodMaps = useMemo(() => {
-    if (!currentSnapshot || dataSource !== 'goldrush') return null;
+    if (!currentSnapshot || !DRPC_ARCHIVE_RPCS[activeContract?.chain || (isUsingWrappedProxy ? nativeLiveSource?.chain : '')]) return null;
     const makeMap = (past) => {
       if (!past) return null;
       const computed = computeHolderDeltas(currentSnapshot, past);
@@ -287,7 +303,7 @@ export default function CoinOnChainSection({ coin, metadata, isLoadingMetadata }
       d7: makeMap(historicalSnapshots.d7),
       d30: makeMap(historicalSnapshots.d30),
     };
-  }, [currentSnapshot, dataSource, historicalSnapshots]);
+  }, [activeContract, currentSnapshot, historicalSnapshots, isUsingWrappedProxy, nativeLiveSource]);
 
   const filteredRows = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -302,7 +318,11 @@ export default function CoinOnChainSection({ coin, metadata, isLoadingMetadata }
   const activeChainId = activeEndSnapshot?.chain || activeContract?.chain || nativeLiveSource?.chain || '';
   const chainInfo = getChainInfo(activeChainId);
   const displaySymbol = isUsingWrappedProxy ? nativeLiveSource.displaySymbol : coin.symbol;
-  const hasHistoricalDeltas = dataSource === 'goldrush';
+  const hasHistoricalDeltas = Boolean(
+    currentSnapshot
+    && (dataSource === 'goldrush' || dataSource === 'ethplorer' || dataSource === 'routescan')
+    && DRPC_ARCHIVE_RPCS[activeChainId],
+  );
   const showUsdColumn = !hasHistoricalDeltas && summary.hasUsdValue;
   const deltaLabel = rangeId === 'custom' ? 'Range Δ' : `${rangeId.toUpperCase()} Δ`;
   const hasTarget = Boolean(activeContract || nativeLiveSource);
@@ -324,6 +344,12 @@ export default function CoinOnChainSection({ coin, metadata, isLoadingMetadata }
     }, 1500);
   };
 
+  const formatSignedUsd = (value) => {
+    if (!Number.isFinite(value) || value === 0) return '';
+    const prefix = value > 0 ? '+' : '-';
+    return `${prefix}${formatUsdValue(Math.abs(value))}`;
+  };
+
   const renderDeltaCell = (entry, isColLoading = false) => {
     if (isColLoading && !entry) return <span className="onchain-delta-loading">Loading…</span>;
     if (!entry) return <span className="muted-value">—</span>;
@@ -331,12 +357,30 @@ export default function CoinOnChainSection({ coin, metadata, isLoadingMetadata }
     if (!Number.isFinite(entry.deltaBalance)) return <span className="muted-value">—</span>;
     if (entry.deltaBalance === 0) return <span className="muted-value">0</span>;
     const isPositive = entry.deltaBalance > 0;
+    const usdDelta = Number.isFinite(currentPrice) ? Math.abs(entry.deltaBalance * currentPrice) : NaN;
+    const currentBal = Number.isFinite(entry.balance) ? entry.balance : 0;
+    const prevBal = currentBal - entry.deltaBalance;
+    let deltaRatioPct = 100;
+    if (isPositive && currentBal > 0) {
+      deltaRatioPct = prevBal > 0 ? (entry.deltaBalance / currentBal) * 100 : 100;
+    } else if (!isPositive && prevBal > 0) {
+      deltaRatioPct = (Math.abs(entry.deltaBalance) / prevBal) * 100;
+    }
+    deltaRatioPct = Math.min(100, Math.max(4, deltaRatioPct));
+    const baseRatioPct = 100 - deltaRatioPct;
+    const pctTooltip = Number.isFinite(entry.deltaPct)
+      ? `${entry.deltaPct > 0 ? '+' : ''}${entry.deltaPct.toFixed(1)}%`
+      : '';
     return (
-      <span className={`onchain-delta ${isPositive ? 'is-pos' : 'is-neg'}`}>
-        <span>{formatSignedTokenAmount(entry.deltaBalance)}</span>
-        {Number.isFinite(entry.deltaPct) && (
-          <small>{entry.deltaPct > 0 ? '+' : ''}{entry.deltaPct.toFixed(1)}%</small>
-        )}
+      <span className={`onchain-delta ${isPositive ? 'is-pos' : 'is-neg'}`} title={pctTooltip}>
+        <span>
+          {formatSignedTokenAmount(entry.deltaBalance)}
+          {Number.isFinite(usdDelta) && <span className="onchain-inline-usd"> ({formatUsdValue(usdDelta)})</span>}
+        </span>
+        <span className={`onchain-delta-bar ${isPositive ? 'is-pos' : 'is-neg'}`} aria-hidden="true">
+          <span className="onchain-delta-fill" style={{ width: `${deltaRatioPct}%` }} />
+          <span className="onchain-delta-thumb" style={{ left: `${Math.min(96, Math.max(4, deltaRatioPct))}%` }} />
+        </span>
       </span>
     );
   };
@@ -442,13 +486,17 @@ export default function CoinOnChainSection({ coin, metadata, isLoadingMetadata }
         <div className="onchain-summary-strip">
           <span>
             Top {rows.length} hold <strong>{formatTokenAmount(summary.topHoldersBalance)} {displaySymbol}</strong>
-            {Number.isFinite(summary.topHoldersPct) && ` (${summary.topHoldersPct.toFixed(2)}% supply)`}
+            {Number.isFinite(currentPrice) && Number.isFinite(summary.topHoldersBalance) && (
+              <span className="onchain-inline-usd"> ({formatUsdValue(summary.topHoldersBalance * currentPrice)})</span>
+            )}
+            {Number.isFinite(summary.topHoldersPct) && ` · ${summary.topHoldersPct.toFixed(2)}% supply`}
           </span>
           {summary.hasComparison && (
             <span>
               Net {deltaLabel}:{' '}
               <strong className={summary.netDeltaBalance >= 0 ? 'ohlc-pos' : 'ohlc-neg'}>
                 {formatSignedTokenAmount(summary.netDeltaBalance)} {displaySymbol}
+                {Number.isFinite(currentPrice) && summary.netDeltaBalance !== 0 && ` (${formatSignedUsd(summary.netDeltaBalance * currentPrice)})`}
               </strong>
               {' '}({activePastSnapshot.snapshotDate} → {activeEndSnapshot.snapshotDate})
             </span>
@@ -598,7 +646,10 @@ export default function CoinOnChainSection({ coin, metadata, isLoadingMetadata }
                           </div>
                         </td>
                         <td className="onchain-col-num onchain-balance-cell">
-                          {formatTokenAmount(row.balance)}
+                          <span>{formatTokenAmount(row.balance)}</span>
+                          {Number.isFinite(currentPrice) && (
+                            <span className="onchain-inline-usd"> ({formatUsdValue(row.balance * currentPrice)})</span>
+                          )}
                         </td>
                         {showUsdColumn && (
                           <td className="onchain-col-num muted-value">

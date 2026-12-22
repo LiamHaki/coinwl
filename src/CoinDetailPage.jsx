@@ -917,6 +917,7 @@ export default function CoinDetailPage({
             coin={coin}
             metadata={metadata}
             isLoadingMetadata={isLoadingMetadata}
+            currentPrice={currentPrice}
           />
         </div>
       )}
