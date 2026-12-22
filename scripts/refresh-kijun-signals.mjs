@@ -63,7 +63,7 @@ export async function requestJson(url, options = {}, fetchImplementation = fetch
   throw new Error('Request exhausted retries without a response.');
 }
 
-function normalizeCandle(open, high, low, close) {
+function normalizeCandle(open, high, low, close, volume = null) {
   const candle = {
     open: Number(open),
     high: Number(high),
@@ -73,7 +73,11 @@ function normalizeCandle(open, high, low, close) {
   if (!Object.values(candle).every(Number.isFinite)) {
     throw new Error('Exchange returned invalid candle prices.');
   }
-  return candle;
+  const parsedVolume = volume === null || volume === undefined ? null : Number(volume);
+  return {
+    ...candle,
+    volume: Number.isFinite(parsedVolume) ? parsedVolume : null,
+  };
 }
 
 function ensureRows(rows, message) {
@@ -94,7 +98,7 @@ export async function fetchDailyKijunCandles(market, asOfMs, fetchImplementation
     return candles
       .filter((candle) => Array.isArray(candle) && Number(candle[6]) < asOfMs)
       .sort((left, right) => Number(left[0]) - Number(right[0]))
-      .map((candle) => normalizeCandle(candle[1], candle[2], candle[3], candle[4]));
+      .map((candle) => normalizeCandle(candle[1], candle[2], candle[3], candle[4], candle[7] ?? candle[5]));
   }
 
   if (market.provider === 'okx') {
@@ -110,7 +114,7 @@ export async function fetchDailyKijunCandles(market, asOfMs, fetchImplementation
         && Number(candle[0]) + DAY_MILLISECONDS <= asOfMs
       ))
       .sort((left, right) => Number(left[0]) - Number(right[0]))
-      .map((candle) => normalizeCandle(candle[1], candle[2], candle[3], candle[4]));
+      .map((candle) => normalizeCandle(candle[1], candle[2], candle[3], candle[4], candle[7] ?? candle[5]));
   }
 
   if (market.provider === 'coinbase') {
@@ -127,7 +131,7 @@ export async function fetchDailyKijunCandles(market, asOfMs, fetchImplementation
     return candles
       .filter((candle) => Number(candle[0]) + DAY_MILLISECONDS / 1000 <= asOfMs / 1000)
       .sort((left, right) => Number(left[0]) - Number(right[0]))
-      .map((candle) => normalizeCandle(candle[3], candle[2], candle[1], candle[4]));
+      .map((candle) => normalizeCandle(candle[3], candle[2], candle[1], candle[4], candle[5]));
   }
 
   if (market.provider === 'hyperliquid') {
@@ -147,7 +151,7 @@ export async function fetchDailyKijunCandles(market, asOfMs, fetchImplementation
     return candles
       .filter((candle) => Number(candle.t) + DAY_MILLISECONDS <= asOfMs)
       .sort((left, right) => Number(left.t) - Number(right.t))
-      .map((candle) => normalizeCandle(candle.o, candle.h, candle.l, candle.c));
+      .map((candle) => normalizeCandle(candle.o, candle.h, candle.l, candle.c, candle.v));
   }
 
   throw new Error(`Unsupported Kijun data provider: ${market.provider}`);
@@ -166,12 +170,21 @@ export async function scanMarket(market, asOfMs, fetchImplementation = fetch) {
     }
 
     const latestCandle = candles[candles.length - 1];
+    const previousCandle = candles.length >= 2 ? candles[candles.length - 2] : null;
+    const volumeChange24h = previousCandle
+      && Number.isFinite(latestCandle.volume)
+      && Number.isFinite(previousCandle.volume)
+      && previousCandle.volume > 0
+      ? ((latestCandle.volume - previousCandle.volume) / previousCandle.volume) * 100
+      : null;
+
     return {
       status: isBullishKijunCross(candles) ? 'yes' : 'no',
       kijun_value: kijunValue,
       candle_open: latestCandle.open,
       candle_low: latestCandle.low,
       candle_close: latestCandle.close,
+      volume_change_24h: volumeChange24h,
       error_code: null,
     };
   } catch (error) {
@@ -363,6 +376,7 @@ async function writeSignals(url, serviceRoleKey, runId, results, fetchImplementa
       candle_open: result.candle_open ?? null,
       candle_low: result.candle_low ?? null,
       candle_close: result.candle_close ?? null,
+      volume_change_24h: result.volume_change_24h ?? null,
       error_code: result.error_code,
     }));
     const params = new URLSearchParams({ on_conflict: 'run_id,provider,instrument' });

@@ -70,7 +70,8 @@ test('uses exchange-specific daily candle field layouts', async () => {
 
   for (const { market, body } of providerFixtures) {
     const candles = await fetchDailyKijunCandles(market, asOfMs, async () => jsonResponse(body));
-    assert.deepEqual(candles[0], { open: 100, high: 110, low: 90, close: 101 });
+    const { open, high, low, close } = candles[0];
+    assert.deepEqual({ open, high, low, close }, { open: 100, high: 110, low: 90, close: 101 });
   }
 });
 

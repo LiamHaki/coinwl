@@ -89,7 +89,7 @@ async function fetchKijunSnapshot(markets) {
   for (let offset = 0; ; offset += 500) {
     const { data, error } = await supabase
       .from('market_kijun_signals')
-      .select('provider, instrument, status, error_code, kijun_value, candle_close')
+      .select('provider, instrument, status, error_code, kijun_value, candle_close, volume_change_24h')
       .eq('run_id', run.id)
       .range(offset, offset + 499);
     if (error) throw error;
@@ -100,6 +100,7 @@ async function fetchKijunSnapshot(markets) {
   const signals = Object.fromEntries((rows || []).map((row) => {
     const kijunValue = row.kijun_value === null || row.kijun_value === undefined ? null : Number(row.kijun_value);
     const candleClose = row.candle_close === null || row.candle_close === undefined ? null : Number(row.candle_close);
+    const volumeChange24h = row.volume_change_24h === null || row.volume_change_24h === undefined ? null : Number(row.volume_change_24h);
     const aboveKijun = Number.isFinite(kijunValue) && Number.isFinite(candleClose)
       ? candleClose > kijunValue
       : null;
@@ -110,6 +111,7 @@ async function fetchKijunSnapshot(markets) {
         aboveKijun,
         kijunValue,
         candleClose,
+        volumeChange24h: Number.isFinite(volumeChange24h) ? volumeChange24h : null,
         reason: row.error_code
           ? `No 1D candle data (${row.error_code}).`
           : 'No 1D candle data in snapshot.',
@@ -1531,6 +1533,7 @@ function App() {
                   <th title={ABOVE_KIJUN_DESCRIPTION}>Above KJ</th>
                   <th className="range-heading">24H RANGE</th>
                   <th><button type="button" className="sort-heading" onClick={() => changeSort('volume')}>24H VOLUME <ChevronDown size={12} /></button></th>
+                  <th title="Volume change between the latest closed 1D candle and the previous 1D candle">Volume (24h%)</th>
                   <th className="chart-heading">{isUniverseView ? 'EXCHANGE' : 'BINANCE'}</th>
                   {showMarketRowActions && <th className="action-heading"><span className="sr-only">Actions</span></th>}
                 </tr>
@@ -1587,6 +1590,17 @@ function App() {
                       </td>
                       <td className="volume-cell">{ticker ? formatCompact(ticker.volume) : <span className="muted-value">—</span>}</td>
                       <td>
+                        {(() => {
+                          const volChange = activeKijunSignals[getKijunSignalKey(coin)]?.volumeChange24h;
+                          if (!Number.isFinite(volChange)) return <span className="change-pill change-neutral">—</span>;
+                          return (
+                            <span className={`change-pill ${volChange >= 0 ? 'change-positive' : 'change-negative'}`}>
+                              {formatPercent(volChange)}
+                            </span>
+                          );
+                        })()}
+                      </td>
+                      <td>
                         <a className="market-link" href={marketUrl} target="_blank" rel="noreferrer" aria-label={`Open ${coin.symbol} on ${coin.exchange}`}>
                           {isUniverseView ? coin.exchange : 'Spot'} <ExternalLink size={12} />
                         </a>
@@ -1602,7 +1616,7 @@ function App() {
                   );
                 })}
                 {!visibleCoins.length && (
-                  <tr><td className="empty-cell" colSpan={showMarketRowActions ? 10 : 9}>
+                  <tr><td className="empty-cell" colSpan={showMarketRowActions ? 11 : 10}>
                     {activeTab === 'catalog' && isLoadingCatalog
                       ? <><LoaderCircle className="is-spinning" size={16} /> Loading market catalog...</>
                       : (activeTab === 'kijun-today' || activeTab === 'above-kj') && (isLoadingCatalog || isLoadingMarketKijunSignals)
@@ -1709,6 +1723,7 @@ function App() {
                   <th title={KIJUN_SIGNAL_DESCRIPTION}>KJ Today</th>
                   <th title={ABOVE_KIJUN_DESCRIPTION}>Above KJ</th>
                   <th>24H VOLUME</th>
+                  <th title="Volume change between the latest closed 1D candle and the previous 1D candle">Volume (24h%)</th>
                   <th>EXCHANGE</th>
                   {isOwner && <th className="action-heading"><span className="sr-only">Actions</span></th>}
                 </tr>
@@ -1748,6 +1763,17 @@ function App() {
                       </td>
                       <td className="volume-cell">{ticker ? formatCompact(ticker.volume) : <span className="muted-value">—</span>}</td>
                       <td>
+                        {(() => {
+                          const volChange = activeKijunSignals[getKijunSignalKey(market)]?.volumeChange24h;
+                          if (!Number.isFinite(volChange)) return <span className="change-pill change-neutral">—</span>;
+                          return (
+                            <span className={`change-pill ${volChange >= 0 ? 'change-positive' : 'change-negative'}`}>
+                              {formatPercent(volChange)}
+                            </span>
+                          );
+                        })()}
+                      </td>
+                      <td>
                         <a className="market-link" href={marketUrl} target="_blank" rel="noreferrer">
                           {market.exchange} <ExternalLink size={12} />
                         </a>
@@ -1763,7 +1789,7 @@ function App() {
                   );
                 })}
                 {!visibleCustomMarkets.length && (
-                  <tr><td className="empty-cell" colSpan={isOwner ? 8 : 7}><Search size={18} /> No matching coins found.</td></tr>
+                  <tr><td className="empty-cell" colSpan={isOwner ? 9 : 8}><Search size={18} /> No matching coins found.</td></tr>
                 )}
               </tbody>
             </table>
