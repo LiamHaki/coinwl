@@ -114,6 +114,13 @@ function buildFallbackCoinFromKey(key) {
   };
 }
 
+function getCoinDetailHref(coin) {
+  const key = getKijunSignalKey(coin);
+  const params = new URLSearchParams(window.location.hash.slice(1));
+  params.set('coin', key);
+  return `#${params.toString()}`;
+}
+
 async function fetchKijunSnapshot(markets) {
   const { data: runs, error: runError } = await supabase
     .from('kijun_scan_runs')
@@ -1860,10 +1867,20 @@ function App() {
                         ? page * TABLE_PAGE_SIZE + coinIndex + 1
                         : coin.market_cap_rank ? `#${coin.market_cap_rank}` : '—'}</td>
                       <td>
-                        <div className="asset-cell">
+                        <a
+                          className="asset-cell asset-cell-link"
+                          href={getCoinDetailHref(coin)}
+                          onClick={(event) => {
+                            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
+                              return;
+                            }
+                            event.preventDefault();
+                            openCoinDetail(coin);
+                          }}
+                        >
                           <CoinAvatar symbol={coin.symbol} provider={coin.provider} />
                           <span className="asset-name">{coin.name}<small>{coin.symbol}</small></span>
-                        </div>
+                        </a>
                       </td>
                       <td className="price-cell">{ticker ? formatPrice(ticker.price) : <span className="muted-value">—</span>}</td>
                       <td>
@@ -2066,10 +2083,20 @@ function App() {
                         </button>
                       </td>
                       <td>
-                        <div className="asset-cell">
+                        <a
+                          className="asset-cell asset-cell-link"
+                          href={getCoinDetailHref(market)}
+                          onClick={(event) => {
+                            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) {
+                              return;
+                            }
+                            event.preventDefault();
+                            openCoinDetail(market);
+                          }}
+                        >
                           <CoinAvatar symbol={market.symbol} provider={market.provider} />
                           <span className="asset-name">{market.name}<small>{market.instrument}</small></span>
-                        </div>
+                        </a>
                       </td>
                       <td className="price-cell">{ticker ? formatPrice(ticker.price) : <span className="muted-value">—</span>}</td>
                       <td>

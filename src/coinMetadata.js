@@ -1,5 +1,5 @@
 const COINPAPRIKA_API = 'https://api.coinpaprika.com/v1';
-const CACHE_PREFIX = 'coinwatch-project-info-v1:';
+const CACHE_PREFIX = 'coinwatch-project-info-v3:';
 const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 function normalizeSearchSymbol(symbol) {
@@ -35,6 +35,45 @@ function writeCachedMetadata(symbol, data) {
 function pickFirstUrl(list) {
   if (!Array.isArray(list)) return '';
   return list.find((item) => typeof item === 'string' && /^https?:\/\//i.test(item)) || '';
+}
+
+function normalizePlatformId(rawPlatform) {
+  const key = String(rawPlatform || '').trim().toLowerCase();
+  if (!key) return '';
+  if (key.includes('ethereum') || key === 'eth' || key === 'erc-20') return 'ethereum';
+  if (key.includes('solana') || key === 'sol' || key === 'spl') return 'solana';
+  if (key.includes('arbitrum')) return 'arbitrum';
+  if (key.includes('base')) return 'base';
+  if (key.includes('optimism')) return 'optimism';
+  if (key.includes('polygon') || key.includes('matic')) return 'polygon';
+  if (key.includes('binance') || key.includes('bsc') || key === 'bnb') return 'bsc';
+  if (key.includes('avalanche') || key.includes('c-chain') || key === 'avax') return 'avalanche';
+  if (key.includes('mantle') || key === 'mnt') return 'mantle';
+  return '';
+}
+
+function extractContracts(detail) {
+  const result = [];
+  const seen = new Set();
+  const pushContract = (rawPlatform, rawAddress) => {
+    const chain = normalizePlatformId(rawPlatform);
+    const address = String(rawAddress || '').trim();
+    if (!chain || !address) return;
+    const dedupeKey = `${chain}:${address.toLowerCase()}`;
+    if (seen.has(dedupeKey)) return;
+    seen.add(dedupeKey);
+    result.push({ chain, address, platform: String(rawPlatform || '') });
+  };
+
+  if (detail?.contract && detail?.platform) {
+    pushContract(detail.platform, detail.contract);
+  }
+  if (Array.isArray(detail?.contracts)) {
+    for (const entry of detail.contracts) {
+      pushContract(entry?.platform, entry?.contract || entry?.contract_address);
+    }
+  }
+  return result;
 }
 
 export async function fetchCoinMetadata(symbol, { fetchImplementation = fetch } = {}) {
@@ -84,6 +123,8 @@ export async function fetchCoinMetadata(symbol, { fetchImplementation = fetch } 
     whitepaper: typeof detail.whitepaper?.link === 'string' && /^https?:\/\//i.test(detail.whitepaper.link)
       ? detail.whitepaper.link
       : '',
+    type: String(detail.type || '').toLowerCase(),
+    contracts: extractContracts(detail),
   };
 
   writeCachedMetadata(cleanSymbol, metadata);

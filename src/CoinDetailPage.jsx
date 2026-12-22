@@ -23,8 +23,19 @@ import {
   MessageSquare,
   RefreshCw,
 } from 'lucide-react';
-import { fetchCandles, getTimeframeConfig, TIMEFRAME_OPTIONS } from './marketCandles';
+import { dedupeAndSortCandles, fetchCandlesPage, getTimeframeConfig, TIMEFRAME_OPTIONS } from './marketCandles';
 import { fetchCoinMetadata } from './coinMetadata';
+import {
+  loadCoinEvents,
+  loadShowEventsPref,
+  mergeCoinEvents,
+  saveCoinEvents,
+  saveShowEventsPref,
+  sortEventsDesc,
+} from './coinEvents';
+import CoinEventsOverlay from './CoinEventsOverlay';
+import CoinTimelineSection from './CoinTimelineSection';
+import CoinOnChainSection from './CoinOnChainSection';
 
 function getPriceFormat(referencePrice) {
   if (!Number.isFinite(referencePrice) || referencePrice <= 0) {
@@ -101,15 +112,25 @@ export default function CoinDetailPage({
   formatPercent,
   getMarketUrl,
 }) {
-  const [timeframe, setTimeframe] = useState('7d');
+  const [timeframe, setTimeframe] = useState('1d');
   const [chartType, setChartType] = useState('line');
   const [showKijun, setShowKijun] = useState(true);
   const [candles, setCandles] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [isLoadingOlder, setIsLoadingOlder] = useState(false);
+  const [hasMoreOlder, setHasMoreOlder] = useState(false);
   const [error, setError] = useState('');
   const [hoveredCandle, setHoveredCandle] = useState(null);
   const [metadata, setMetadata] = useState(null);
   const [isLoadingMetadata, setIsLoadingMetadata] = useState(false);
+  const [showEvents, setShowEvents] = useState(loadShowEventsPref);
+  const [events, setEvents] = useState(() => loadCoinEvents(coin.symbol));
+  const [eventFilter, setEventFilter] = useState('all');
+  const [selectedEventId, setSelectedEventId] = useState(null);
+  const [hoveredEventId, setHoveredEventId] = useState(null);
+  const [focusScrollNonce, setFocusScrollNonce] = useState(0);
+  const [activeTab, setActiveTab] = useState('fa');
+  const [chartRevision, setChartRevision] = useState(0);
 
   const chartHostRef = useRef(null);
   const chartRef = useRef(null);
@@ -119,6 +140,10 @@ export default function CoinDetailPage({
   const kijunLineRef = useRef(null);
   const candlesRef = useRef([]);
   const requestIdRef = useRef(0);
+  const isLoadingOlderRef = useRef(false);
+  const hasMoreOlderRef = useRef(false);
+  const shouldFitRef = useRef(true);
+  const preserveRangeRef = useRef(null);
 
   const timeframeConfig = useMemo(() => getTimeframeConfig(timeframe), [timeframe]);
   const marketUrl = getMarketUrl(coin);
@@ -126,16 +151,24 @@ export default function CoinDetailPage({
   const loadCandles = useCallback(async (nextTimeframe = timeframe) => {
     const requestId = requestIdRef.current + 1;
     requestIdRef.current = requestId;
+    isLoadingOlderRef.current = false;
+    setIsLoadingOlder(false);
+    setHasMoreOlder(false);
+    hasMoreOlderRef.current = false;
+    shouldFitRef.current = true;
+    preserveRangeRef.current = null;
     setIsLoading(true);
     setError('');
     try {
-      const nextCandles = await fetchCandles(coin, nextTimeframe);
+      const page = await fetchCandlesPage(coin, nextTimeframe);
       if (requestIdRef.current !== requestId) return;
-      if (!nextCandles.length) {
+      if (!page.candles.length) {
         setCandles([]);
-        setError('No chart candles returned by the exchange for this timeframe.');
+        setError('No chart candles returned by the exchange for this interval.');
       } else {
-        setCandles(nextCandles);
+        setCandles(page.candles);
+        hasMoreOlderRef.current = page.hasMore;
+        setHasMoreOlder(page.hasMore);
       }
     } catch (err) {
       if (requestIdRef.current !== requestId) return;
@@ -146,9 +179,67 @@ export default function CoinDetailPage({
     }
   }, [coin, timeframe]);
 
+  const loadOlderCandles = useCallback(async () => {
+    if (isLoadingOlderRef.current || !hasMoreOlderRef.current) return;
+    const currentCandles = candlesRef.current;
+    if (!currentCandles.length) return;
+
+    const requestId = requestIdRef.current;
+    const oldestTimeSec = currentCandles[0].time;
+    isLoadingOlderRef.current = true;
+    setIsLoadingOlder(true);
+
+    try {
+      const page = await fetchCandlesPage(coin, timeframe, { beforeTimeSec: oldestTimeSec });
+      if (requestIdRef.current !== requestId) return;
+
+      const merged = dedupeAndSortCandles([...page.candles, ...candlesRef.current]);
+      const addedCount = merged.length - candlesRef.current.length;
+      if (addedCount > 0) {
+        const visibleRange = chartRef.current?.timeScale()?.getVisibleLogicalRange();
+        if (visibleRange) {
+          preserveRangeRef.current = {
+            from: visibleRange.from + addedCount,
+            to: visibleRange.to + addedCount,
+          };
+        }
+        shouldFitRef.current = false;
+        setCandles(merged);
+      }
+
+      const canLoadMore = page.hasMore && addedCount > 0;
+      hasMoreOlderRef.current = canLoadMore;
+      setHasMoreOlder(canLoadMore);
+    } catch (err) {
+      console.error('Unable to load older candles:', err);
+    } finally {
+      if (requestIdRef.current === requestId) {
+        isLoadingOlderRef.current = false;
+        setIsLoadingOlder(false);
+      }
+    }
+  }, [coin, timeframe]);
+
   useEffect(() => {
     loadCandles(timeframe);
   }, [coin.provider, coin.instrument, timeframe, loadCandles]);
+
+  // Automatically load older candles when user scrolls/pans near the left edge.
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return undefined;
+    const timeScale = chart.timeScale();
+    const handleLogicalRangeChange = (range) => {
+      if (!range || isLoading || isLoadingOlderRef.current || !hasMoreOlderRef.current) return;
+      if (range.from < 40) {
+        loadOlderCandles();
+      }
+    };
+    timeScale.subscribeVisibleLogicalRangeChange(handleLogicalRangeChange);
+    return () => {
+      timeScale.unsubscribeVisibleLogicalRangeChange(handleLogicalRangeChange);
+    };
+  }, [chartRevision, isLoading, loadOlderCandles]);
 
   useEffect(() => {
     let cancelled = false;
@@ -169,6 +260,87 @@ export default function CoinDetailPage({
       cancelled = true;
     };
   }, [coin.symbol]);
+
+  useEffect(() => {
+    setActiveTab('fa');
+  }, [coin.provider, coin.instrument]);
+
+  useEffect(() => {
+    if (activeTab !== 'fa') return undefined;
+    const frame = window.requestAnimationFrame(() => {
+      const host = chartHostRef.current;
+      const chart = chartRef.current;
+      if (host && chart && host.clientWidth > 0 && host.clientHeight > 0) {
+        chart.resize(host.clientWidth, host.clientHeight);
+      }
+      setChartRevision((current) => current + 1);
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [activeTab]);
+
+  useEffect(() => {
+    setEvents(loadCoinEvents(coin.symbol));
+    setEventFilter('all');
+    setSelectedEventId(null);
+    setHoveredEventId(null);
+  }, [coin.symbol]);
+
+  const handleToggleEvents = useCallback(() => {
+    setShowEvents((current) => {
+      const next = !current;
+      saveShowEventsPref(next);
+      return next;
+    });
+  }, []);
+
+  const handleSaveEvent = useCallback((eventItem) => {
+    setEvents((current) => {
+      const exists = current.some((item) => item.id === eventItem.id);
+      const next = sortEventsDesc(
+        exists
+          ? current.map((item) => (item.id === eventItem.id ? eventItem : item))
+          : [...current, eventItem],
+      );
+      saveCoinEvents(coin.symbol, next);
+      return next;
+    });
+    setSelectedEventId(eventItem.id);
+  }, [coin.symbol]);
+
+  const handleDeleteEvent = useCallback((eventId) => {
+    setEvents((current) => {
+      const next = current.filter((item) => item.id !== eventId);
+      saveCoinEvents(coin.symbol, next);
+      return next;
+    });
+    setSelectedEventId((current) => (current === eventId ? null : current));
+    setHoveredEventId((current) => (current === eventId ? null : current));
+  }, [coin.symbol]);
+
+  const handleImportEvents = useCallback((incoming, strategy) => {
+    setEvents((current) => {
+      const next = strategy === 'replace'
+        ? sortEventsDesc(incoming)
+        : mergeCoinEvents(current, incoming).events;
+      saveCoinEvents(coin.symbol, next);
+      return next;
+    });
+    setEventFilter('all');
+  }, [coin.symbol]);
+
+  const handleSelectEventFromChart = useCallback((eventId) => {
+    setSelectedEventId(eventId);
+    setFocusScrollNonce((n) => n + 1);
+  }, []);
+
+  const handleSelectEventFromTimeline = useCallback((eventId) => {
+    setSelectedEventId((current) => (current === eventId ? null : eventId));
+  }, []);
+
+  const visibleEvents = useMemo(() => {
+    if (eventFilter === 'all') return events;
+    return events.filter((item) => item.type === eventFilter);
+  }, [eventFilter, events]);
 
   const windowStats = useMemo(() => {
     if (!candles.length) {
@@ -400,7 +572,14 @@ export default function CoinDetailPage({
 
     priceSeriesRef.current = priceSeries;
     volumeSeriesRef.current = volumeSeries;
-    chart.timeScale().fitContent();
+    if (preserveRangeRef.current) {
+      chart.timeScale().setVisibleLogicalRange(preserveRangeRef.current);
+      preserveRangeRef.current = null;
+    } else if (shouldFitRef.current) {
+      chart.timeScale().fitContent();
+      shouldFitRef.current = false;
+    }
+    setChartRevision((n) => n + 1);
   }, [candles, chartType, theme, kijunValue, isWindowPositive, showKijun, kijunPoints, timeframeConfig.isDaily]);
 
   return (
@@ -502,7 +681,13 @@ export default function CoinDetailPage({
           </div>
           <div className="stat-foot">
             <span className={`stat-foot-dot ${isWindowPositive ? 'dot-green' : 'dot-red'}`} />
-            {timeframeConfig.label} window
+            {timeframeConfig.id === '1d'
+              ? 'All daily history'
+              : timeframeConfig.isWeekly
+                ? 'All weekly history'
+                : timeframeConfig.isMonthly
+                  ? 'All monthly history'
+                  : `${timeframeConfig.label} candles`}
           </div>
         </article>
 
@@ -538,7 +723,41 @@ export default function CoinDetailPage({
         </article>
       </section>
 
-      <section className="watchlist-panel coin-chart-panel">
+      <div className="detail-tabs" role="tablist" aria-label="Coin analysis views">
+        <button
+          id="coin-tab-fa"
+          type="button"
+          role="tab"
+          className={`detail-tab ${activeTab === 'fa' ? 'is-active' : ''}`}
+          aria-selected={activeTab === 'fa'}
+          aria-controls="coin-panel-fa"
+          title="Fundamental Analytics"
+          onClick={() => setActiveTab('fa')}
+        >
+          FA
+        </button>
+        <button
+          id="coin-tab-onchain"
+          type="button"
+          role="tab"
+          className={`detail-tab ${activeTab === 'onchain' ? 'is-active' : ''}`}
+          aria-selected={activeTab === 'onchain'}
+          aria-controls="coin-panel-onchain"
+          title="On-chain Top Holders"
+          onClick={() => setActiveTab('onchain')}
+        >
+          On-chain
+        </button>
+      </div>
+
+      <div
+        id="coin-panel-fa"
+        role="tabpanel"
+        aria-labelledby="coin-tab-fa"
+        className="detail-tab-panel"
+        hidden={activeTab !== 'fa'}
+      >
+        <section className="watchlist-panel coin-chart-panel">
         <div className="coin-chart-toolbar">
           <div className="coin-chart-toolbar-left">
             <div className="chart-type-group" role="group" aria-label="Chart type">
@@ -565,9 +784,18 @@ export default function CoinDetailPage({
             >
               KJ 26
             </button>
+            <button
+              type="button"
+              className={`chart-indicator-toggle ${showEvents ? 'is-active' : ''}`}
+              aria-pressed={showEvents}
+              onClick={handleToggleEvents}
+              title={showEvents ? 'Hide project events on chart' : 'Show project events on chart'}
+            >
+              Events{events.length > 0 ? ` (${visibleEvents.length})` : ''}
+            </button>
           </div>
 
-          <div className="timeframe-group" role="group" aria-label="Timeframe">
+          <div className="timeframe-group" role="group" aria-label="Candle interval">
             {TIMEFRAME_OPTIONS.map((item) => (
               <button
                 key={item.id}
@@ -617,6 +845,21 @@ export default function CoinDetailPage({
 
         <div className="coin-chart-stage">
           <div ref={chartHostRef} className="chart-lwc-host" />
+          {showEvents && !isLoading && !error && candles.length > 0 && visibleEvents.length > 0 && (
+            <CoinEventsOverlay
+              chartRef={chartRef}
+              priceSeriesRef={priceSeriesRef}
+              hostRef={chartHostRef}
+              candles={candles}
+              events={visibleEvents}
+              chartRevision={chartRevision}
+              theme={theme}
+              selectedEventId={selectedEventId}
+              hoveredEventId={hoveredEventId}
+              onSelectEvent={handleSelectEventFromChart}
+              onHoverEvent={setHoveredEventId}
+            />
+          )}
           {(isLoading || error) && (
             <div className="coin-chart-overlay">
               {isLoading ? (
@@ -635,15 +878,48 @@ export default function CoinDetailPage({
 
         <div className="table-footer">
           <span>
-            {candles.length} candles · {timeframeConfig.isDaily && windowStats.firstTime
-              ? `Since ${new Date(windowStats.firstTime * 1000).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })} (${windowStats.days} days)`
-              : `Window ${timeframeConfig.label}`}
+            {candles.length} candles
+            {windowStats.firstTime ? ` · Since ${new Date(windowStats.firstTime * 1000).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}` : ''}
+            {isLoadingOlder ? ' · Loading older…' : hasMoreOlder ? ' · Scroll left for older' : ' · All history loaded'}
           </span>
           <span className="footer-source">
             <span className="status-dot" /> Data source <strong>{coin.exchange}</strong>
           </span>
         </div>
       </section>
+
+      <CoinTimelineSection
+        coin={coin}
+        metadata={metadata}
+        candles={candles}
+        events={events}
+        activeFilter={eventFilter}
+        onFilterChange={setEventFilter}
+        selectedEventId={selectedEventId}
+        hoveredEventId={hoveredEventId}
+        onSelectEvent={handleSelectEventFromTimeline}
+        onHoverEvent={setHoveredEventId}
+        onSaveEvent={handleSaveEvent}
+        onDeleteEvent={handleDeleteEvent}
+        onImportEvents={handleImportEvents}
+        focusScrollNonce={focusScrollNonce}
+      />
+      </div>
+
+      {activeTab === 'onchain' && (
+        <div
+          id="coin-panel-onchain"
+          role="tabpanel"
+          aria-labelledby="coin-tab-onchain"
+          className="detail-tab-panel"
+        >
+          <CoinOnChainSection
+            coin={coin}
+            metadata={metadata}
+            isLoadingMetadata={isLoadingMetadata}
+          />
+        </div>
+      )}
     </div>
   );
 }
