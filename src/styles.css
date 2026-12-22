@@ -1196,6 +1196,86 @@ tr:hover .row-action, .row-action:focus-visible { opacity: 1; }
 }
 
 /* Coin Detail & Price Chart */
+.star-col,
+.star-cell {
+  width: 40px;
+  padding-right: 4px !important;
+  text-align: center;
+}
+.star-button {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  display: inline-grid;
+  place-items: center;
+  border: 0;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: color 0.15s ease, background-color 0.15s ease, transform 0.12s ease;
+}
+.star-button:hover {
+  background-color: var(--bg-subtle);
+  color: #eab308;
+}
+.star-button:active {
+  transform: scale(0.92);
+}
+.star-button.is-starred {
+  color: #eab308;
+}
+
+.watchlist-picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+.watchlist-picker-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 14px;
+  background-color: var(--bg-surface);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.watchlist-picker-item:hover:not(.is-disabled) {
+  background-color: var(--bg-row-hover);
+}
+.watchlist-picker-item.is-checked {
+  border-color: var(--accent-petrol);
+}
+.watchlist-picker-item.is-disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+.watchlist-picker-item input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent-petrol);
+  cursor: inherit;
+}
+.watchlist-picker-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.watchlist-picker-info strong {
+  color: var(--text-ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+.watchlist-picker-info small {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
 .clickable-row {
   cursor: pointer;
 }
@@ -1206,9 +1286,12 @@ tr:hover .row-action, .row-action:focus-visible { opacity: 1; }
 .coin-detail-view {
   padding-bottom: 12px;
 }
+.coin-detail-header {
+  padding: 26px 0 22px;
+}
 .coin-detail-hero {
   align-items: center;
-  padding: 26px 0 22px;
+  padding: 0;
 }
 .coin-detail-identity {
   display: flex;
@@ -1265,6 +1348,33 @@ tr:hover .row-action, .row-action:focus-visible { opacity: 1; }
   justify-content: space-between;
   gap: 12px;
   padding-bottom: 16px;
+}
+.coin-chart-toolbar-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.chart-indicator-toggle {
+  height: 40px;
+  padding: 0 14px;
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border-hairline);
+  border-radius: 9999px;
+  background-color: var(--bg-pill-track);
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.chart-indicator-toggle:hover {
+  color: var(--text-ink);
+}
+.chart-indicator-toggle.is-active {
+  border-color: var(--accent-petrol);
+  background-color: var(--bg-card);
+  color: var(--accent-petrol);
 }
 .chart-type-group,
 .timeframe-group {
@@ -1339,11 +1449,14 @@ tr:hover .row-action, .row-action:focus-visible { opacity: 1; }
   color: var(--accent-crimson);
   font-weight: 600;
 }
+.ohlc-kijun strong {
+  color: var(--accent-petrol);
+}
 
 .coin-chart-stage {
   position: relative;
   width: 100%;
-  min-height: 420px;
+  min-height: 600px;
   border: 1px solid var(--border-hairline);
   border-radius: 16px;
   overflow: hidden;
@@ -1351,7 +1464,7 @@ tr:hover .row-action, .row-action:focus-visible { opacity: 1; }
 }
 .chart-lwc-host {
   width: 100%;
-  height: 420px;
+  height: 600px;
 }
 .coin-chart-overlay {
   position: absolute;
@@ -1368,6 +1481,49 @@ tr:hover .row-action, .row-action:focus-visible { opacity: 1; }
   font-size: 13px;
   font-weight: 500;
   text-align: center;
+}
+
+.coin-info-inline {
+  margin-top: 16px;
+}
+.coin-info-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+.coin-info-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.coin-info-link {
+  height: 32px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--border-control);
+  border-radius: 9999px;
+  background-color: var(--bg-card);
+  color: var(--text-ink);
+  text-decoration: none;
+  font-size: 12px;
+  font-weight: 600;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+.coin-info-link:hover {
+  border-color: var(--accent-petrol);
+  background-color: var(--bg-subtle);
+}
+.coin-info-description {
+  margin: 10px 0 0;
+  max-width: 920px;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.55;
 }
 
 @media (max-width: 600px) {
@@ -1388,7 +1544,7 @@ tr:hover .row-action, .row-action:focus-visible { opacity: 1; }
   }
   .coin-chart-stage,
   .chart-lwc-host {
-    min-height: 340px;
-    height: 340px;
+    min-height: 400px;
+    height: 400px;
   }
 }

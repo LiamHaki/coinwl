@@ -21,6 +21,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Star,
   Sun,
   Trash2,
   X,
@@ -442,6 +443,10 @@ function App() {
   const [isSavingWatchlist, setIsSavingWatchlist] = useState(false);
   const [copied, setCopied] = useState(false);
   const [toast, setToast] = useState('');
+  const [starTargetCoin, setStarTargetCoin] = useState(null);
+  const [starSelectedIds, setStarSelectedIds] = useState([]);
+  const [isSavingStar, setIsSavingStar] = useState(false);
+  const [starError, setStarError] = useState('');
   const exchangeInfoRef = useRef(null);
   const sharedWatchlistIdRef = useRef(
     new URLSearchParams(window.location.hash.slice(1)).get('watchlist')
@@ -1185,6 +1190,134 @@ function App() {
     showToast(`Deleted watchlist “${activeWatchlist.name}”.`);
   };
 
+  const starredCoinKeys = useMemo(() => new Set(
+    navWatchlists.flatMap((list) => list.coins.map((item) => getKijunSignalKey(item))),
+  ), [navWatchlists]);
+
+  const isCoinInWatchlist = useCallback((list, coin) => (
+    list.coins.some((item) => getKijunSignalKey(item) === getKijunSignalKey(coin)
+      || (item.provider === coin.provider && item.symbol === coin.symbol))
+  ), []);
+
+  const isWatchlistCompatibleWithCoin = useCallback((list, coin) => (
+    list.market_type === 'multi-exchange' || coin.provider === 'binance-spot'
+  ), []);
+
+  const openStarModal = (coin) => {
+    if (!supabase) {
+      showToast('Configure Supabase to save watchlists.');
+      return;
+    }
+    if (!isOwner) {
+      openLogin();
+      return;
+    }
+    setStarTargetCoin(coin);
+    setStarSelectedIds(
+      navWatchlists
+        .filter((list) => isCoinInWatchlist(list, coin))
+        .map((list) => list.id),
+    );
+    setStarError('');
+    setModal('star-picker');
+  };
+
+  const toggleStarWatchlist = (watchlistId) => {
+    setStarSelectedIds((current) => (
+      current.includes(watchlistId)
+        ? current.filter((id) => id !== watchlistId)
+        : [...current, watchlistId]
+    ));
+  };
+
+  const handleSaveStarWatchlists = async (event) => {
+    event.preventDefault();
+    if (!supabase || !isOwner || !starTargetCoin) return;
+    setIsSavingStar(true);
+    setStarError('');
+
+    const targetIdSet = new Set(starSelectedIds);
+    const toAdd = navWatchlists.filter((list) => (
+      targetIdSet.has(list.id)
+      && isWatchlistCompatibleWithCoin(list, starTargetCoin)
+      && !isCoinInWatchlist(list, starTargetCoin)
+    ));
+    const toRemove = navWatchlists.filter((list) => (
+      !targetIdSet.has(list.id) && isCoinInWatchlist(list, starTargetCoin)
+    ));
+
+    try {
+      const operations = [
+        ...toAdd.map(async (list) => {
+          const newCoin = {
+            symbol: starTargetCoin.symbol,
+            name: starTargetCoin.name || starTargetCoin.symbol,
+            instrument: starTargetCoin.instrument,
+            provider: starTargetCoin.provider,
+            exchange: starTargetCoin.exchange,
+            market_cap_rank: starTargetCoin.market_cap_rank ?? null,
+            position: list.coins.reduce((max, item) => Math.max(max, item.position ?? 0), 0) + 1,
+          };
+          const { error } = await supabase
+            .from('watchlist_coins')
+            .insert({ ...newCoin, watchlist_id: list.id });
+          if (error && error.code !== '23505') throw error;
+          return { type: 'add', listId: list.id, coin: newCoin };
+        }),
+        ...toRemove.map(async (list) => {
+          const { error } = await supabase
+            .from('watchlist_coins')
+            .delete()
+            .eq('watchlist_id', list.id)
+            .eq('symbol', starTargetCoin.symbol);
+          if (error) throw error;
+          return { type: 'remove', listId: list.id };
+        }),
+      ];
+
+      await Promise.all(operations);
+
+      const addByListId = new Map();
+      const removeListIds = new Set(toRemove.map((list) => list.id));
+      for (const list of toAdd) {
+        addByListId.set(list.id, {
+          symbol: starTargetCoin.symbol,
+          name: starTargetCoin.name || starTargetCoin.symbol,
+          instrument: starTargetCoin.instrument,
+          provider: starTargetCoin.provider,
+          exchange: starTargetCoin.exchange,
+          market_cap_rank: starTargetCoin.market_cap_rank ?? null,
+          position: list.coins.reduce((max, item) => Math.max(max, item.position ?? 0), 0) + 1,
+        });
+      }
+
+      setWatchlists((current) => current.map((list) => {
+        if (addByListId.has(list.id)) {
+          return { ...list, coins: [...list.coins, addByListId.get(list.id)] };
+        }
+        if (removeListIds.has(list.id)) {
+          return {
+            ...list,
+            coins: list.coins.filter((item) => !(
+              getKijunSignalKey(item) === getKijunSignalKey(starTargetCoin)
+              || (item.provider === starTargetCoin.provider && item.symbol === starTargetCoin.symbol)
+            )),
+          };
+        }
+        return list;
+      }));
+
+      setModal('');
+      setStarTargetCoin(null);
+      showToast(`Updated watchlists for ${starTargetCoin.symbol}.`);
+    } catch (error) {
+      console.error('Unable to update watchlists:', error);
+      setStarError('Unable to update watchlists. Please try again.');
+    } finally {
+      setIsSavingStar(false);
+    }
+  };
+
   const handleAddCoin = async (event) => {
     event.preventDefault();
     if (!supabase || !isOwner || !activeWatchlist || !selectedMarket) return;
@@ -1674,6 +1807,7 @@ function App() {
             <table className="watchlist-table">
               <thead>
                 <tr>
+                  <th className="star-col"><span className="sr-only">Watchlist</span></th>
                   <th className="rank-col">{isUniverseView
                     ? '#'
                     : <button type="button" className="sort-heading" onClick={() => changeSort('market_cap_rank')}># <ChevronDown size={12} /></button>}</th>
@@ -1711,6 +1845,17 @@ function App() {
                         openCoinDetail(coin);
                       }}
                     >
+                      <td className="star-cell">
+                        <button
+                          type="button"
+                          className={`star-button ${starredCoinKeys.has(getKijunSignalKey(coin)) ? 'is-starred' : ''}`}
+                          title={starredCoinKeys.has(getKijunSignalKey(coin)) ? 'Manage watchlists' : 'Add to watchlists'}
+                          aria-label={`Manage watchlists for ${coin.symbol}`}
+                          onClick={() => openStarModal(coin)}
+                        >
+                          <Star size={15} fill={starredCoinKeys.has(getKijunSignalKey(coin)) ? 'currentColor' : 'none'} />
+                        </button>
+                      </td>
                       <td className="rank-cell">{isUniverseView
                         ? page * TABLE_PAGE_SIZE + coinIndex + 1
                         : coin.market_cap_rank ? `#${coin.market_cap_rank}` : '—'}</td>
@@ -1774,7 +1919,7 @@ function App() {
                   );
                 })}
                 {!visibleCoins.length && (
-                  <tr><td className="empty-cell" colSpan={showMarketRowActions ? 11 : 10}>
+                  <tr><td className="empty-cell" colSpan={showMarketRowActions ? 12 : 11}>
                     {activeTab === 'catalog' && isLoadingCatalog
                       ? <><LoaderCircle className="is-spinning" size={16} /> Loading market catalog...</>
                       : (activeTab === 'kijun-today' || activeTab === 'above-kj') && (isLoadingCatalog || isLoadingMarketKijunSignals)
@@ -1875,6 +2020,7 @@ function App() {
             <table className="watchlist-table custom-watchlist-table">
               <thead>
                 <tr>
+                  <th className="star-col"><span className="sr-only">Watchlist</span></th>
                   <th>ASSET</th>
                   <th>LAST PRICE</th>
                   <th>24H</th>
@@ -1908,6 +2054,17 @@ function App() {
                         openCoinDetail(market);
                       }}
                     >
+                      <td className="star-cell">
+                        <button
+                          type="button"
+                          className={`star-button ${starredCoinKeys.has(getKijunSignalKey(market)) ? 'is-starred' : ''}`}
+                          title={starredCoinKeys.has(getKijunSignalKey(market)) ? 'Manage watchlists' : 'Add to watchlists'}
+                          aria-label={`Manage watchlists for ${market.symbol}`}
+                          onClick={() => openStarModal(market)}
+                        >
+                          <Star size={15} fill={starredCoinKeys.has(getKijunSignalKey(market)) ? 'currentColor' : 'none'} />
+                        </button>
+                      </td>
                       <td>
                         <div className="asset-cell">
                           <CoinAvatar symbol={market.symbol} provider={market.provider} />
@@ -1954,7 +2111,7 @@ function App() {
                   );
                 })}
                 {!visibleCustomMarkets.length && (
-                  <tr><td className="empty-cell" colSpan={isOwner ? 9 : 8}><Search size={18} /> No matching coins found.</td></tr>
+                  <tr><td className="empty-cell" colSpan={isOwner ? 10 : 9}><Search size={18} /> No matching coins found.</td></tr>
                 )}
               </tbody>
             </table>
@@ -2108,6 +2265,48 @@ function App() {
             <button className="button button-primary modal-submit" type="submit" disabled={!selectedMarket || isSavingCoin}>
               {isSavingCoin ? <LoaderCircle className="is-spinning" size={16} /> : <Plus size={17} />}
               {isSavingCoin ? 'Adding...' : 'Add to watchlist'}
+            </button>
+          </form>
+        </Modal>
+      )}
+      {modal === 'star-picker' && starTargetCoin && (
+        <Modal
+          title={`Save ${starTargetCoin.symbol}`}
+          eyebrow={`${starTargetCoin.exchange} · ${starTargetCoin.instrument}`}
+          onClose={() => setModal('')}
+        >
+          <form className="modal-form" onSubmit={handleSaveStarWatchlists}>
+            <p className="modal-description">Select one or more watchlists to include this coin.</p>
+            <div className="watchlist-picker-list">
+              {navWatchlists.map((list) => {
+                const compatible = isWatchlistCompatibleWithCoin(list, starTargetCoin);
+                const checked = starSelectedIds.includes(list.id);
+                return (
+                  <label
+                    key={list.id}
+                    className={`watchlist-picker-item ${checked ? 'is-checked' : ''} ${!compatible ? 'is-disabled' : ''}`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      disabled={!compatible || isSavingStar}
+                      onChange={() => toggleStarWatchlist(list.id)}
+                    />
+                    <span className="watchlist-picker-info">
+                      <strong>{list.name}</strong>
+                      <small>
+                        {list.market_type === 'multi-exchange' ? 'Multi-exchange' : 'Binance Spot'}
+                        {!compatible ? ' · Binance Spot only' : ` · ${list.coins.length} coins`}
+                      </small>
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+            {starError && <p className="form-error">{starError}</p>}
+            <button className="button button-primary modal-submit" type="submit" disabled={isSavingStar}>
+              {isSavingStar ? <LoaderCircle className="is-spinning" size={16} /> : <Check size={16} />}
+              {isSavingStar ? 'Saving...' : 'Save watchlists'}
             </button>
           </form>
         </Modal>

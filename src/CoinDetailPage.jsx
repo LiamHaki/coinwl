@@ -5,6 +5,7 @@ import {
   ColorType,
   CrosshairMode,
   HistogramSeries,
+  LineSeries,
   LineStyle,
   createChart,
 } from 'lightweight-charts';
@@ -13,11 +14,17 @@ import {
   ArrowUpRight,
   BarChart3,
   Check,
+  Code2,
+  Compass,
   ExternalLink,
+  FileText,
+  Globe,
   LoaderCircle,
+  MessageSquare,
   RefreshCw,
 } from 'lucide-react';
 import { fetchCandles, getTimeframeConfig, TIMEFRAME_OPTIONS } from './marketCandles';
+import { fetchCoinMetadata } from './coinMetadata';
 
 function getPriceFormat(referencePrice) {
   if (!Number.isFinite(referencePrice) || referencePrice <= 0) {
@@ -50,6 +57,24 @@ function getThemeColors(theme) {
   };
 }
 
+function computeKijunSeries(candles, period = 26) {
+  if (!Array.isArray(candles) || candles.length < period) return [];
+  const points = [];
+  for (let i = period - 1; i < candles.length; i += 1) {
+    let highestHigh = -Infinity;
+    let lowestLow = Infinity;
+    for (let j = i - period + 1; j <= i; j += 1) {
+      if (candles[j].high > highestHigh) highestHigh = candles[j].high;
+      if (candles[j].low < lowestLow) lowestLow = candles[j].low;
+    }
+    points.push({
+      time: candles[i].time,
+      value: (highestHigh + lowestLow) / 2,
+    });
+  }
+  return points;
+}
+
 function formatCandleTime(timeSec, isDaily) {
   if (!Number.isFinite(timeSec)) return '';
   const date = new Date(timeSec * 1000);
@@ -78,14 +103,18 @@ export default function CoinDetailPage({
 }) {
   const [timeframe, setTimeframe] = useState('7d');
   const [chartType, setChartType] = useState('line');
+  const [showKijun, setShowKijun] = useState(true);
   const [candles, setCandles] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState('');
   const [hoveredCandle, setHoveredCandle] = useState(null);
+  const [metadata, setMetadata] = useState(null);
+  const [isLoadingMetadata, setIsLoadingMetadata] = useState(false);
 
   const chartHostRef = useRef(null);
   const chartRef = useRef(null);
   const priceSeriesRef = useRef(null);
+  const kijunSeriesRef = useRef(null);
   const volumeSeriesRef = useRef(null);
   const kijunLineRef = useRef(null);
   const candlesRef = useRef([]);
@@ -121,6 +150,26 @@ export default function CoinDetailPage({
     loadCandles(timeframe);
   }, [coin.provider, coin.instrument, timeframe, loadCandles]);
 
+  useEffect(() => {
+    let cancelled = false;
+    setIsLoadingMetadata(true);
+    setMetadata(null);
+    fetchCoinMetadata(coin.symbol)
+      .then((data) => {
+        if (!cancelled) setMetadata(data);
+      })
+      .catch((err) => {
+        console.error('Unable to load project metadata:', err);
+        if (!cancelled) setMetadata({ unavailable: true });
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingMetadata(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [coin.symbol]);
+
   const windowStats = useMemo(() => {
     if (!candles.length) {
       return { change: null, high: null, low: null, firstTime: null, lastTime: null, days: null };
@@ -141,7 +190,17 @@ export default function CoinDetailPage({
     };
   }, [candles]);
 
+  const kijunPoints = useMemo(
+    () => (showKijun ? computeKijunSeries(candles, 26) : []),
+    [candles, showKijun],
+  );
+  const kijunByTime = useMemo(
+    () => new Map(kijunPoints.map((point) => [point.time, point.value])),
+    [kijunPoints],
+  );
+
   const activeCandle = hoveredCandle || (candles.length ? candles[candles.length - 1] : null);
+  const activeKijun = activeCandle ? kijunByTime.get(activeCandle.time) ?? null : null;
   const activeCandleChange = activeCandle && activeCandle.open > 0
     ? ((activeCandle.close - activeCandle.open) / activeCandle.open) * 100
     : null;
@@ -161,7 +220,7 @@ export default function CoinDetailPage({
 
     const colors = getThemeColors(theme);
     const chart = createChart(host, {
-      height: 420,
+      height: host.clientHeight || 600,
       width: host.clientWidth || 640,
       layout: {
         background: { type: ColorType.Solid, color: colors.bg },
@@ -203,7 +262,8 @@ export default function CoinDetailPage({
       const entry = entries[0];
       if (!entry || !chartRef.current) return;
       const width = Math.max(200, Math.floor(entry.contentRect.width));
-      chartRef.current.applyOptions({ width });
+      const height = Math.max(320, Math.floor(entry.contentRect.height));
+      chartRef.current.applyOptions({ width, height });
     });
     observer.observe(host);
 
@@ -211,6 +271,7 @@ export default function CoinDetailPage({
       observer.disconnect();
       chart.unsubscribeCrosshairMove(handleCrosshairMove);
       priceSeriesRef.current = null;
+      kijunSeriesRef.current = null;
       volumeSeriesRef.current = null;
       kijunLineRef.current = null;
       chartRef.current = null;
@@ -255,6 +316,10 @@ export default function CoinDetailPage({
       priceSeriesRef.current = null;
       kijunLineRef.current = null;
     }
+    if (kijunSeriesRef.current) {
+      chart.removeSeries(kijunSeriesRef.current);
+      kijunSeriesRef.current = null;
+    }
     if (volumeSeriesRef.current) {
       chart.removeSeries(volumeSeriesRef.current);
       volumeSeriesRef.current = null;
@@ -293,15 +358,29 @@ export default function CoinDetailPage({
         : candles.map(({ time, close }) => ({ time, value: close })),
     );
 
-    if (kijunValue !== null) {
+    if (kijunValue !== null && (!showKijun || !timeframeConfig.isDaily)) {
       kijunLineRef.current = priceSeries.createPriceLine({
         price: kijunValue,
         color: colors.kijun,
         lineWidth: 1,
         lineStyle: LineStyle.Dashed,
         axisLabelVisible: true,
+        title: 'KJ 26 (1D)',
+      });
+    }
+
+    if (showKijun && kijunPoints.length) {
+      const kijunSeries = chart.addSeries(LineSeries, {
+        color: colors.kijun,
+        lineWidth: 2,
+        priceLineVisible: false,
+        lastValueVisible: true,
+        crosshairMarkerVisible: true,
+        priceFormat,
         title: 'KJ 26',
       });
+      kijunSeries.setData(kijunPoints);
+      kijunSeriesRef.current = kijunSeries;
     }
 
     const volumeSeries = chart.addSeries(HistogramSeries, {
@@ -322,38 +401,89 @@ export default function CoinDetailPage({
     priceSeriesRef.current = priceSeries;
     volumeSeriesRef.current = volumeSeries;
     chart.timeScale().fitContent();
-  }, [candles, chartType, theme, kijunValue, isWindowPositive]);
+  }, [candles, chartType, theme, kijunValue, isWindowPositive, showKijun, kijunPoints, timeframeConfig.isDaily]);
 
   return (
     <div className="coin-detail-view">
-      <section className="hero coin-detail-hero">
-        <div className="coin-detail-identity">
-          <CoinAvatar symbol={coin.symbol} provider={coin.provider} />
-          <div>
-            <div className="coin-detail-title-row">
-              <h1>{coin.name} <span>{coin.symbol}</span></h1>
-              {kijunSignal?.status === 'yes' && (
-                <span className="detail-badge detail-badge-green"><Check size={12} /> KJ Today</span>
-              )}
-              {kijunSignal?.aboveKijun === true && (
-                <span className="detail-badge detail-badge-green"><ArrowUpRight size={12} /> Above KJ</span>
-              )}
+      <section className="coin-detail-header">
+        <div className="hero coin-detail-hero">
+          <div className="coin-detail-identity">
+            <CoinAvatar symbol={coin.symbol} provider={coin.provider} />
+            <div>
+              <div className="coin-detail-title-row">
+                <h1>{coin.name} <span>{coin.symbol}</span></h1>
+                {kijunSignal?.status === 'yes' && (
+                  <span className="detail-badge detail-badge-green"><Check size={12} /> KJ Today</span>
+                )}
+                {kijunSignal?.aboveKijun === true && (
+                  <span className="detail-badge detail-badge-green"><ArrowUpRight size={12} /> Above KJ</span>
+                )}
+              </div>
+              <p className="coin-detail-meta">
+                {coin.exchange} · {coin.instrument}
+              </p>
             </div>
-            <p className="coin-detail-meta">
-              {coin.exchange} · {coin.instrument}
-            </p>
+          </div>
+          <div className="hero-actions">
+            <button type="button" className="button button-secondary" onClick={onBack}>
+              <ArrowLeft size={16} />
+              <span>Back to list</span>
+            </button>
+            <a className="button button-primary" href={marketUrl} target="_blank" rel="noreferrer">
+              <span>Trade on {coin.exchange}</span>
+              <ExternalLink size={15} />
+            </a>
           </div>
         </div>
-        <div className="hero-actions">
-          <button type="button" className="button button-secondary" onClick={onBack}>
-            <ArrowLeft size={16} />
-            <span>Back to list</span>
-          </button>
-          <a className="button button-primary" href={marketUrl} target="_blank" rel="noreferrer">
-            <span>Trade on {coin.exchange}</span>
-            <ExternalLink size={15} />
-          </a>
-        </div>
+
+        {(isLoadingMetadata || (metadata && !metadata.unavailable)) && (
+          <div className="coin-info-inline" aria-label="Project links and overview">
+            {isLoadingMetadata && (
+              <span className="coin-info-loading">
+                <LoaderCircle className="is-spinning" size={13} /> Loading project links…
+              </span>
+            )}
+            {metadata && !metadata.unavailable && (
+              <>
+                <div className="coin-info-links">
+                  {metadata.website && (
+                    <a className="coin-info-link" href={metadata.website} target="_blank" rel="noreferrer">
+                      <Globe size={13} /> Website <ExternalLink size={11} />
+                    </a>
+                  )}
+                  {metadata.twitter && (
+                    <a className="coin-info-link" href={metadata.twitter} target="_blank" rel="noreferrer">
+                      <MessageSquare size={13} /> X / Twitter <ExternalLink size={11} />
+                    </a>
+                  )}
+                  {metadata.github && (
+                    <a className="coin-info-link" href={metadata.github} target="_blank" rel="noreferrer">
+                      <Code2 size={13} /> GitHub <ExternalLink size={11} />
+                    </a>
+                  )}
+                  {metadata.explorer && (
+                    <a className="coin-info-link" href={metadata.explorer} target="_blank" rel="noreferrer">
+                      <Compass size={13} /> Explorer <ExternalLink size={11} />
+                    </a>
+                  )}
+                  {metadata.whitepaper && (
+                    <a className="coin-info-link" href={metadata.whitepaper} target="_blank" rel="noreferrer">
+                      <FileText size={13} /> Whitepaper <ExternalLink size={11} />
+                    </a>
+                  )}
+                  {metadata.reddit && (
+                    <a className="coin-info-link" href={metadata.reddit} target="_blank" rel="noreferrer">
+                      <MessageSquare size={13} /> Reddit <ExternalLink size={11} />
+                    </a>
+                  )}
+                </div>
+                {metadata.description && (
+                  <p className="coin-info-description">{metadata.description}</p>
+                )}
+              </>
+            )}
+          </div>
+        )}
       </section>
 
       <section className="stats-grid coin-detail-stats" aria-label="Coin summary">
@@ -410,20 +540,30 @@ export default function CoinDetailPage({
 
       <section className="watchlist-panel coin-chart-panel">
         <div className="coin-chart-toolbar">
-          <div className="chart-type-group" role="group" aria-label="Chart type">
+          <div className="coin-chart-toolbar-left">
+            <div className="chart-type-group" role="group" aria-label="Chart type">
+              <button
+                type="button"
+                className={`chart-type-button ${chartType === 'line' ? 'is-active' : ''}`}
+                onClick={() => setChartType('line')}
+              >
+                Line
+              </button>
+              <button
+                type="button"
+                className={`chart-type-button ${chartType === 'candles' ? 'is-active' : ''}`}
+                onClick={() => setChartType('candles')}
+              >
+                <BarChart3 size={14} /> Candles
+              </button>
+            </div>
             <button
               type="button"
-              className={`chart-type-button ${chartType === 'line' ? 'is-active' : ''}`}
-              onClick={() => setChartType('line')}
+              className={`chart-indicator-toggle ${showKijun ? 'is-active' : ''}`}
+              aria-pressed={showKijun}
+              onClick={() => setShowKijun((current) => !current)}
             >
-              Line
-            </button>
-            <button
-              type="button"
-              className={`chart-type-button ${chartType === 'candles' ? 'is-active' : ''}`}
-              onClick={() => setChartType('candles')}
-            >
-              <BarChart3 size={14} /> Candles
+              KJ 26
             </button>
           </div>
 
@@ -461,6 +601,9 @@ export default function CoinDetailPage({
               <span>L <strong>{formatPrice(activeCandle.low)}</strong></span>
               <span>C <strong>{formatPrice(activeCandle.close)}</strong></span>
               <span>V <strong>{formatCompact(activeCandle.volume)}</strong></span>
+              {activeKijun !== null && (
+                <span className="ohlc-kijun">KJ 26 <strong>{formatPrice(activeKijun)}</strong></span>
+              )}
               {activeCandleChange !== null && (
                 <span className={activeCandleChange >= 0 ? 'ohlc-pos' : 'ohlc-neg'}>
                   {formatPercent(activeCandleChange)}
