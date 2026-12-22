@@ -508,19 +508,26 @@ function App() {
     : activeTab === 'watchlist'
       ? multiExchangeWatchlists.find((list) => list.id === activeMultiWatchlistId) || multiExchangeWatchlists[0] || null
       : null;
-  const fallbackCoins = activeTab === 'market'
+  const fallbackCoins = useMemo(() => (activeTab === 'market'
     ? seedCoins.map((coin) => ({
       ...coin,
       instrument: coin.binance_symbol,
       provider: 'binance-spot',
       exchange: 'Binance Spot',
     }))
-    : CUSTOM_MARKETS;
-  const coins = activeTab === 'catalog'
+    : CUSTOM_MARKETS), [activeTab]);
+  const coins = useMemo(() => (activeTab === 'catalog'
     ? marketUniverse
     : activeTab === 'kijun-today'
       ? getKijunYesMarkets(globalKijunMarkets, marketKijunSignals)
-      : activeWatchlist?.coins || (supabase ? [] : fallbackCoins);
+      : activeWatchlist?.coins || (supabase ? [] : fallbackCoins)), [
+    activeTab,
+    activeWatchlist,
+    fallbackCoins,
+    globalKijunMarkets,
+    marketKijunSignals,
+    marketUniverse,
+  ]);
   const isGlobalKijunView = activeTab === 'catalog' || activeTab === 'kijun-today';
   const isUniverseView = isGlobalKijunView;
   const isMarketView = activeTab === 'market' || isUniverseView;
