@@ -16,6 +16,18 @@ export function getKijunYesMarkets(markets, signals) {
   ));
 }
 
+export function countAboveKijunSignals(markets, signals) {
+  return markets.filter((market) => (
+    signals[getKijunSignalKey(market)]?.aboveKijun === true
+  )).length;
+}
+
+export function getAboveKijunMarkets(markets, signals) {
+  return markets.filter((market) => (
+    signals[getKijunSignalKey(market)]?.aboveKijun === true
+  ));
+}
+
 export function calculateKijun(candles) {
   if (candles.length < KIJUN_PERIOD) return null;
 

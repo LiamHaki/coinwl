@@ -387,12 +387,40 @@ h1 span { color: var(--text-muted); font-weight: 500; }
 .notice svg { flex: 0 0 auto; }
 .notice-action { margin-left: auto; border: 0; background: none; color: inherit; cursor: pointer; font-size: 12px; font-weight: 600; }
 
-/* 5 KPI Cards — 20px radius, airy padding */
+/* 4 KPI Cards — 20px radius, airy padding */
 .stats-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+  margin: 0 0 14px;
+}
+/* Separate Row for Clickable Signal Cards (KJ Today & Above KJ) */
+.signal-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
   margin: 0 0 20px;
+}
+.stat-card-button {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+}
+.stat-card-button:hover {
+  border-color: var(--accent-petrol);
+  background-color: var(--bg-row-hover);
+  transform: translateY(-1px);
+}
+.stat-card-button:active {
+  transform: translateY(0);
+}
+.stat-card-active {
+  border-color: var(--accent-forest);
+  box-shadow: 0 0 0 1px var(--accent-forest);
+}
+.stat-card-active:hover {
+  border-color: var(--accent-forest);
 }
 .stat-card {
   min-height: 118px;
@@ -1140,7 +1168,8 @@ tr:hover .row-action, .row-action:focus-visible { opacity: 1; }
   .hero-meta { flex-wrap: wrap; row-gap: 6px; font-size: 11px; }
   .hero-actions { margin-top: 16px; }
   .hero-actions .button { flex: 1; padding: 0 10px; }
-  .stats-grid { gap: 10px; margin-bottom: 16px; }
+  .stats-grid { gap: 10px; margin-bottom: 10px; }
+  .signal-stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 16px; }
   .stat-card { min-height: 104px; padding: 16px; border-radius: 18px; }
   .stat-label { font-size: 10px; }
   .stat-icon { width: 28px; height: 28px; }

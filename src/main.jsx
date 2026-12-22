@@ -31,7 +31,9 @@ import { fetchMarketUniverse } from './marketUniverse';
 import { fetchMarketPrices } from './marketPrices';
 import {
   countKijunSignals,
+  countAboveKijunSignals,
   getKijunYesMarkets,
+  getAboveKijunMarkets,
   getKijunSignalKey,
 } from './kijun';
 import './styles.css';
@@ -43,6 +45,7 @@ const CATALOG_REFRESH_INTERVAL = 6 * 60 * 60_000;
 const TABLE_PAGE_SIZE = 100;
 const DEFAULT_WATCHLIST_NAME = 'Danh sách mặc định';
 const KIJUN_SIGNAL_DESCRIPTION = 'Tác vụ trên máy bạn cập nhật snapshot nến 1D hằng ngày sau 07:05 giờ Việt Nam. YES khi low < Kijun, close > Kijun và close > open trên nến 1D đã đóng.';
+const ABOVE_KIJUN_DESCRIPTION = 'Giá đóng cửa của nến 1D vừa đóng nằm trên đường Kijun 26 (close > Kijun).';
 const CUSTOM_MARKETS = [
   { symbol: 'NMR', name: 'Numeraire', instrument: 'NMRUSDT', exchange: 'Binance Perpetual', provider: 'binance-futures' },
   { symbol: 'LIT', name: 'LIT', instrument: 'LIT-USDT', exchange: 'OKX Spot', provider: 'okx' },
@@ -86,7 +89,7 @@ async function fetchKijunSnapshot(markets) {
   for (let offset = 0; ; offset += 500) {
     const { data, error } = await supabase
       .from('market_kijun_signals')
-      .select('provider, instrument, status, error_code')
+      .select('provider, instrument, status, error_code, kijun_value, candle_close')
       .eq('run_id', run.id)
       .range(offset, offset + 499);
     if (error) throw error;
@@ -94,15 +97,25 @@ async function fetchKijunSnapshot(markets) {
     if ((data || []).length < 500) break;
   }
 
-  const signals = Object.fromEntries((rows || []).map((row) => [
-    getKijunSignalKey(row),
-    {
-      status: row.status,
-      reason: row.error_code
-        ? `Không có dữ liệu nến 1D (${row.error_code}).`
-        : 'Không có dữ liệu nến 1D trong snapshot.',
-    },
-  ]));
+  const signals = Object.fromEntries((rows || []).map((row) => {
+    const kijunValue = row.kijun_value === null || row.kijun_value === undefined ? null : Number(row.kijun_value);
+    const candleClose = row.candle_close === null || row.candle_close === undefined ? null : Number(row.candle_close);
+    const aboveKijun = Number.isFinite(kijunValue) && Number.isFinite(candleClose)
+      ? candleClose > kijunValue
+      : null;
+    return [
+      getKijunSignalKey(row),
+      {
+        status: row.status,
+        aboveKijun,
+        kijunValue,
+        candleClose,
+        reason: row.error_code
+          ? `Không có dữ liệu nến 1D (${row.error_code}).`
+          : 'Không có dữ liệu nến 1D trong snapshot.',
+      },
+    ];
+  }));
   for (const market of markets) {
     const key = getKijunSignalKey(market);
     if (!signals[key]) {
@@ -139,6 +152,41 @@ function KijunSignal({ signal }) {
   }
   return (
     <span className="kijun-signal kijun-signal-neutral" aria-label="Không có tín hiệu Kijun tăng trên nến 1D đã đóng" title="Cần nến xanh (close > open), đáy dưới Kijun và giá đóng cửa trên Kijun">
+      —
+    </span>
+  );
+}
+
+function AboveKijunSignal({ signal }) {
+  if (!signal || signal.status === 'loading') {
+    return (
+      <span className="kijun-signal kijun-signal-loading" aria-label="Đang tải dữ liệu Above KJ" title="Đang tải nến 1D đã đóng">
+        <LoaderCircle size={14} />
+      </span>
+    );
+  }
+  if (signal.status === 'unavailable' || signal.aboveKijun === null || signal.aboveKijun === undefined) {
+    return (
+      <span className="kijun-signal kijun-signal-unavailable" aria-label={signal.reason} title={signal.reason}>
+        !
+      </span>
+    );
+  }
+  if (signal.aboveKijun) {
+    const tip = Number.isFinite(signal.candleClose) && Number.isFinite(signal.kijunValue)
+      ? `Close 1D (${formatPrice(signal.candleClose)}) > Kijun (${formatPrice(signal.kijunValue)})`
+      : 'Giá đóng nến 1D nằm trên Kijun';
+    return (
+      <span className="kijun-signal kijun-signal-positive" aria-label="YES: giá đóng nến 1D nằm trên Kijun" title={tip}>
+        <Check size={14} /> YES
+      </span>
+    );
+  }
+  const tip = Number.isFinite(signal.candleClose) && Number.isFinite(signal.kijunValue)
+    ? `Close 1D (${formatPrice(signal.candleClose)}) ≤ Kijun (${formatPrice(signal.kijunValue)})`
+    : 'Giá đóng nến 1D không nằm trên Kijun';
+  return (
+    <span className="kijun-signal kijun-signal-neutral" aria-label="Giá đóng nến 1D không nằm trên Kijun" title={tip}>
       —
     </span>
   );
@@ -520,7 +568,9 @@ function App() {
     ? marketUniverse
     : activeTab === 'kijun-today'
       ? getKijunYesMarkets(globalKijunMarkets, marketKijunSignals)
-      : activeWatchlist?.coins || (supabase ? [] : fallbackCoins)), [
+      : activeTab === 'above-kj'
+        ? getAboveKijunMarkets(globalKijunMarkets, marketKijunSignals)
+        : activeWatchlist?.coins || (supabase ? [] : fallbackCoins)), [
     activeTab,
     activeWatchlist,
     fallbackCoins,
@@ -528,7 +578,7 @@ function App() {
     marketKijunSignals,
     marketUniverse,
   ]);
-  const isGlobalKijunView = activeTab === 'catalog' || activeTab === 'kijun-today';
+  const isGlobalKijunView = activeTab === 'catalog' || activeTab === 'kijun-today' || activeTab === 'above-kj';
   const isUniverseView = isGlobalKijunView;
   const isMarketView = activeTab === 'market' || isUniverseView;
   const activeKijunSignals = isGlobalKijunView ? marketKijunSignals : kijunSignals;
@@ -759,7 +809,7 @@ function App() {
         || coin.name.toLowerCase().includes(normalizedSearch)
         || coin.symbol.toLowerCase().includes(normalizedSearch))
       .sort((left, right) => {
-        if (activeTab === 'catalog' || activeTab === 'kijun-today') {
+        if (activeTab === 'catalog' || activeTab === 'kijun-today' || activeTab === 'above-kj') {
           const providerPriority = (left.provider === 'binance-spot' ? 0 : 1)
             - (right.provider === 'binance-spot' ? 0 : 1);
           if (providerPriority) return providerPriority;
@@ -805,10 +855,15 @@ function App() {
     [coins, customPrices],
   );
   const activeCoinCount = coins.length;
-  const kijunSignalCount = countKijunSignals(coins, activeKijunSignals);
-  const kijunUnavailableCount = coins.filter(
+  const signalScopeMarkets = isGlobalKijunView ? globalKijunMarkets : coins;
+  const kijunSignalCount = countKijunSignals(signalScopeMarkets, activeKijunSignals);
+  const aboveKijunSignalCount = countAboveKijunSignals(signalScopeMarkets, activeKijunSignals);
+  const kijunUnavailableCount = signalScopeMarkets.filter(
     (market) => activeKijunSignals[getKijunSignalKey(market)]?.status === 'unavailable',
   ).length;
+  const snapshotDateLabel = activeKijunSnapshotAt
+    ? new Date(activeKijunSnapshotAt).toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })
+    : null;
   const isLoadingKijunSignals = isGlobalKijunView
     ? isLoadingMarketKijunSignals
     : coins.length > 0 && coins.some((market) => {
@@ -1185,17 +1240,19 @@ function App() {
                 ? 'Khám phá toàn bộ Binance Spot USDT và các hợp đồng Perpetual độc quyền trên Hyperliquid.'
                 : activeTab === 'kijun-today'
                   ? 'Các coin có tín hiệu Kijun YES trong snapshot mới nhất.'
-                  : 'Theo dõi danh sách Binance Spot cá nhân của bạn.'}</p>
+                  : activeTab === 'above-kj'
+                    ? 'Các coin có giá đóng nến 1D vừa đóng nằm trên đường Kijun 26.'
+                    : 'Theo dõi danh sách Binance Spot cá nhân của bạn.'}</p>
             <div className="hero-meta">
               <span><span className="status-dot" /> {activeTab === 'watchlist'
                 ? 'Đa sàn'
-                : activeTab === 'catalog' || activeTab === 'kijun-today'
+                : isGlobalKijunView
                   ? 'Binance Spot + Hyperliquid'
                   : 'Binance Spot'}</span>
               <span className="meta-separator">/</span>
               <span>{activeTab === 'watchlist'
                 ? 'Giá theo đồng định giá của từng thị trường'
-                : activeTab === 'catalog' || activeTab === 'kijun-today'
+                : isGlobalKijunView
                   ? 'Định giá theo USDT / USD'
                   : 'Định giá theo USDT'}</span>
               <span className="meta-separator">/</span>
@@ -1209,7 +1266,7 @@ function App() {
                 <span>{copied ? 'Đã sao chép' : 'Chia sẻ watchlist'}</span>
               </button>
             )}
-            {isOwner && activeTab !== 'catalog' && activeTab !== 'kijun-today' && (
+            {isOwner && !isGlobalKijunView && (
               <button className="button button-primary" type="button" onClick={() => openWatchlistModal('create')}>
                 <Plus size={17} /><span>Tạo watchlist</span>
               </button>
@@ -1233,7 +1290,7 @@ function App() {
             <CircleHelp size={17} /><span>{dataError}</span>
           </div>
         )}
-        {(activeTab === 'catalog' || activeTab === 'kijun-today') && catalogError && (
+        {isGlobalKijunView && catalogError && (
           <div className="notice notice-warning">
             <CircleHelp size={17} /><span>{catalogError}</span>
             <button type="button" className="notice-action" onClick={refreshMarketCatalog} disabled={isLoadingCatalog}>
@@ -1241,7 +1298,7 @@ function App() {
             </button>
           </div>
         )}
-        {activeTab === 'kijun-today'
+        {(activeTab === 'kijun-today' || activeTab === 'above-kj')
           && !isLoadingCatalog
           && !isLoadingMarketKijunSignals
           && (marketKijunSnapshotError || !marketKijunSnapshotAt) && (
@@ -1273,8 +1330,10 @@ function App() {
             <div className="stat-foot"><span className="stat-foot-dot" /> {activeTab === 'watchlist'
               ? 'Danh sách đa sàn'
               : activeTab === 'catalog' ? 'Danh mục thị trường' : activeTab === 'kijun-today'
-                ? 'Tín hiệu Kijun hôm nay'
-                : 'Danh sách cá nhân'}</div>
+                ? 'Tín hiệu KJ Today'
+                : activeTab === 'above-kj'
+                  ? 'Giá đóng trên Kijun'
+                  : 'Danh sách cá nhân'}</div>
           </article>
           <article className="stat-card">
             <div className="stat-top"><span className="stat-label">ĐANG TĂNG</span><span className="stat-icon stat-icon-green"><ArrowUpRight size={17} /></span></div>
@@ -1286,7 +1345,34 @@ function App() {
             <div className="stat-value stat-value-red">{activeLosers.toString().padStart(2, '0')}<span className="stat-unit"> assets</span></div>
             <div className="stat-foot"><span className="stat-foot-dot dot-red" /> Biến động 24 giờ</div>
           </article>
-          <article className="stat-card">
+          <article className="stat-card stat-card-update">
+            <div className="stat-top"><span className="stat-label">CẬP NHẬT GẦN NHẤT</span><span className="stat-icon"><RefreshCw size={15} /></span></div>
+            <div className="stat-value stat-time">{activeLastUpdated ? activeLastUpdated.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'Đang tải'}</div>
+            <div className="stat-foot">
+              <span className={`stat-foot-dot ${isActiveRefreshing ? 'dot-loading' : ''}`} />
+              {isActiveRefreshing
+                ? 'Đang đồng bộ dữ liệu'
+                : `Giá trực tiếp từ ${activeTab === 'watchlist'
+                  ? 'các sàn'
+                  : isGlobalKijunView
+                    ? 'Binance và Hyperliquid'
+                    : 'Binance'}`}
+            </div>
+          </article>
+        </section>
+
+        <section className="signal-stats-grid" aria-label="Bộ lọc tín hiệu Kijun">
+          <button
+            type="button"
+            className={`stat-card stat-card-button ${activeTab === 'kijun-today' ? 'stat-card-active' : ''}`}
+            onClick={() => {
+              setActiveNavTarget('kijun-today');
+              setActiveTab('kijun-today');
+              setSearch('');
+              setPage(0);
+            }}
+            aria-pressed={activeTab === 'kijun-today'}
+          >
             <div className="stat-top"><span className="stat-label">KJ Today</span><span className="stat-icon stat-icon-green"><Check size={16} /></span></div>
             <div className={`stat-value ${kijunSignalCount ? 'stat-value-green' : ''}`}>
               {isLoadingKijunSignals ? '…' : kijunSignalCount.toString().padStart(2, '0')}
@@ -1300,27 +1386,39 @@ function App() {
                   ? 'Chưa đọc được snapshot'
                   : !activeKijunSnapshotAt
                     ? 'Chưa có snapshot'
-                  : kijunUnavailableCount
-                    ? `${kijunUnavailableCount} coin chưa có dữ liệu${activeKijunSnapshotAt ? ` · Snapshot ${new Date(activeKijunSnapshotAt).toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}` : ''}`
-                    : activeKijunSnapshotAt
-                      ? `Snapshot ${new Date(activeKijunSnapshotAt).toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}`
-                      : 'Watchlist trống'}
+                    : kijunUnavailableCount
+                      ? `${kijunUnavailableCount} coin chưa có dữ liệu · Snapshot ${snapshotDateLabel}`
+                      : `Snapshot ${snapshotDateLabel} · Nhấn để xem danh sách`}
             </div>
-          </article>
-          <article className="stat-card stat-card-update">
-            <div className="stat-top"><span className="stat-label">CẬP NHẬT GẦN NHẤT</span><span className="stat-icon"><RefreshCw size={15} /></span></div>
-            <div className="stat-value stat-time">{activeLastUpdated ? activeLastUpdated.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : 'Đang tải'}</div>
-            <div className="stat-foot">
-              <span className={`stat-foot-dot ${isActiveRefreshing ? 'dot-loading' : ''}`} />
-              {isActiveRefreshing
-                ? 'Đang đồng bộ dữ liệu'
-                : `Giá trực tiếp từ ${activeTab === 'watchlist'
-                  ? 'các sàn'
-                  : activeTab === 'catalog' || activeTab === 'kijun-today'
-                    ? 'Binance và Hyperliquid'
-                    : 'Binance'}`}
+          </button>
+
+          <button
+            type="button"
+            className={`stat-card stat-card-button ${activeTab === 'above-kj' ? 'stat-card-active' : ''}`}
+            onClick={() => {
+              setActiveNavTarget('above-kj');
+              setActiveTab('above-kj');
+              setSearch('');
+              setPage(0);
+            }}
+            aria-pressed={activeTab === 'above-kj'}
+          >
+            <div className="stat-top"><span className="stat-label">Above KJ</span><span className="stat-icon stat-icon-green"><ArrowUpRight size={16} /></span></div>
+            <div className={`stat-value ${aboveKijunSignalCount ? 'stat-value-green' : ''}`}>
+              {isLoadingKijunSignals ? '…' : aboveKijunSignalCount.toString().padStart(2, '0')}
+              <span className="stat-unit"> coins</span>
             </div>
-          </article>
+            <div className="stat-foot" aria-live="polite">
+              <span className={`stat-foot-dot ${isLoadingKijunSignals ? 'dot-loading' : kijunUnavailableCount ? 'dot-red' : 'dot-green'}`} />
+              {isLoadingKijunSignals
+                ? 'Đang tải snapshot'
+                : activeKijunSnapshotError
+                  ? 'Chưa đọc được snapshot'
+                  : !activeKijunSnapshotAt
+                    ? 'Chưa có snapshot'
+                    : `Close 1D > Kijun 26 · Snapshot ${snapshotDateLabel}`}
+            </div>
+          </button>
         </section>
 
         {activeTab !== 'watchlist' ? <section className="watchlist-panel" id="market-list">
@@ -1329,14 +1427,20 @@ function App() {
               <div className="panel-title-row">
                 <h2>{activeTab === 'catalog'
                   ? 'Danh mục thị trường'
-                  : activeTab === 'kijun-today' ? 'KJ today' : activeWatchlist?.name || 'Watchlist'}</h2>
+                  : activeTab === 'kijun-today'
+                    ? 'KJ today'
+                    : activeTab === 'above-kj'
+                      ? 'Above KJ'
+                      : activeWatchlist?.name || 'Watchlist'}</h2>
                 <span className="count-badge">{coins.length}</span>
               </div>
               <p>{activeTab === 'catalog'
                 ? 'Binance Spot USDT trước, sau đó là các hợp đồng Perpetual chưa trùng trên Hyperliquid.'
                 : activeTab === 'kijun-today'
                   ? 'Danh sách tự cập nhật theo các coin có tín hiệu YES trong snapshot Kijun mới nhất.'
-                  : 'Danh sách coin Binance Spot của bạn.'}</p>
+                  : activeTab === 'above-kj'
+                    ? 'Danh sách tự cập nhật theo các coin có giá đóng nến 1D vừa đóng nằm trên Kijun 26.'
+                    : 'Danh sách coin Binance Spot của bạn.'}</p>
             </div>
             <div className="panel-tools">
               {activeTab === 'market'
@@ -1424,6 +1528,7 @@ function App() {
                   <th><button type="button" className="sort-heading" onClick={() => changeSort('price')}>GIÁ <ChevronDown size={12} /></button></th>
                   <th><button type="button" className="sort-heading" onClick={() => changeSort('change')}>24H <ChevronDown size={12} /></button></th>
                   <th title={KIJUN_SIGNAL_DESCRIPTION}>KJ Today</th>
+                  <th title={ABOVE_KIJUN_DESCRIPTION}>Above KJ</th>
                   <th className="range-heading">BIÊN ĐỘ 24H</th>
                   <th><button type="button" className="sort-heading" onClick={() => changeSort('volume')}>KHỐI LƯỢNG 24H <ChevronDown size={12} /></button></th>
                   <th className="chart-heading">{isUniverseView ? 'SÀN' : 'BINANCE'}</th>
@@ -1464,6 +1569,9 @@ function App() {
                       <td className="kijun-cell">
                         <KijunSignal signal={activeKijunSignals[getKijunSignalKey(coin)]} />
                       </td>
+                      <td className="kijun-cell">
+                        <AboveKijunSignal signal={activeKijunSignals[getKijunSignalKey(coin)]} />
+                      </td>
                       <td>
                         {ticker && Number.isFinite(ticker.low) && Number.isFinite(ticker.high) ? (() => {
                           const rangePct = Math.min(96, Math.max(4, ((ticker.price - ticker.low) / (ticker.high - ticker.low || 1)) * 100));
@@ -1495,13 +1603,15 @@ function App() {
                   );
                 })}
                 {!visibleCoins.length && (
-                  <tr><td className="empty-cell" colSpan={showMarketRowActions ? 9 : 8}>
+                  <tr><td className="empty-cell" colSpan={showMarketRowActions ? 10 : 9}>
                     {activeTab === 'catalog' && isLoadingCatalog
                       ? <><LoaderCircle className="is-spinning" size={16} /> Đang tải danh mục thị trường...</>
-                      : activeTab === 'kijun-today' && (isLoadingCatalog || isLoadingMarketKijunSignals)
+                      : (activeTab === 'kijun-today' || activeTab === 'above-kj') && (isLoadingCatalog || isLoadingMarketKijunSignals)
                         ? <><LoaderCircle className="is-spinning" size={16} /> Đang tải tín hiệu Kijun...</>
                         : activeTab === 'kijun-today'
                           ? <><Search size={18} /> Hôm nay chưa có coin tín hiệu YES.</>
+                          : activeTab === 'above-kj'
+                            ? <><Search size={18} /> Chưa có coin nào đóng cửa trên Kijun.</>
                       : <><Search size={18} /> Không tìm thấy coin phù hợp.</>}
                   </td></tr>
                 )}
@@ -1519,7 +1629,7 @@ function App() {
                 Sau
               </button>
             </div>
-            <span className="footer-source"><span className="status-dot" /> {activeTab === 'kijun-today' ? 'Nguồn tín hiệu' : 'Nguồn giá'} <strong>{activeTab === 'catalog' || activeTab === 'kijun-today' ? 'Binance + Hyperliquid' : 'Binance Spot API'}</strong></span>
+            <span className="footer-source"><span className="status-dot" /> {(activeTab === 'kijun-today' || activeTab === 'above-kj') ? 'Nguồn tín hiệu' : 'Nguồn giá'} <strong>{isGlobalKijunView ? 'Binance + Hyperliquid' : 'Binance Spot API'}</strong></span>
           </div>
         </section> : <section className="watchlist-panel" id="watchlist">
           <div className="panel-heading">
@@ -1598,6 +1708,7 @@ function App() {
                   <th>GIÁ CUỐI</th>
                   <th>24H</th>
                   <th title={KIJUN_SIGNAL_DESCRIPTION}>KJ Today</th>
+                  <th title={ABOVE_KIJUN_DESCRIPTION}>Above KJ</th>
                   <th>DOANH SỐ 24H</th>
                   <th>SÀN</th>
                   {isOwner && <th className="action-heading"><span className="sr-only">Thao tác</span></th>}
@@ -1634,6 +1745,9 @@ function App() {
                       <td className="kijun-cell">
                         <KijunSignal signal={activeKijunSignals[getKijunSignalKey(market)]} />
                       </td>
+                      <td className="kijun-cell">
+                        <AboveKijunSignal signal={activeKijunSignals[getKijunSignalKey(market)]} />
+                      </td>
                       <td className="volume-cell">{ticker ? formatCompact(ticker.volume) : <span className="muted-value">—</span>}</td>
                       <td>
                         <a className="market-link" href={marketUrl} target="_blank" rel="noreferrer">
@@ -1651,7 +1765,7 @@ function App() {
                   );
                 })}
                 {!visibleCustomMarkets.length && (
-                  <tr><td className="empty-cell" colSpan={isOwner ? 7 : 6}><Search size={18} /> Không tìm thấy coin phù hợp.</td></tr>
+                  <tr><td className="empty-cell" colSpan={isOwner ? 8 : 7}><Search size={18} /> Không tìm thấy coin phù hợp.</td></tr>
                 )}
               </tbody>
             </table>
