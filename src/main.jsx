@@ -1287,7 +1287,7 @@ function App() {
             <div className="stat-foot"><span className="stat-foot-dot dot-red" /> Biến động 24 giờ</div>
           </article>
           <article className="stat-card">
-            <div className="stat-top"><span className="stat-label">TÍN HIỆU KIJUN</span><span className="stat-icon stat-icon-green"><Check size={16} /></span></div>
+            <div className="stat-top"><span className="stat-label">KJ Today</span><span className="stat-icon stat-icon-green"><Check size={16} /></span></div>
             <div className={`stat-value ${kijunSignalCount ? 'stat-value-green' : ''}`}>
               {isLoadingKijunSignals ? '…' : kijunSignalCount.toString().padStart(2, '0')}
               <span className="stat-unit"> signals</span>
@@ -1423,7 +1423,7 @@ function App() {
                   <th>TÀI SẢN</th>
                   <th><button type="button" className="sort-heading" onClick={() => changeSort('price')}>GIÁ <ChevronDown size={12} /></button></th>
                   <th><button type="button" className="sort-heading" onClick={() => changeSort('change')}>24H <ChevronDown size={12} /></button></th>
-                  <th title={KIJUN_SIGNAL_DESCRIPTION}>KIJUN SIGNAL</th>
+                  <th title={KIJUN_SIGNAL_DESCRIPTION}>KJ Today</th>
                   <th className="range-heading">BIÊN ĐỘ 24H</th>
                   <th><button type="button" className="sort-heading" onClick={() => changeSort('volume')}>KHỐI LƯỢNG 24H <ChevronDown size={12} /></button></th>
                   <th className="chart-heading">{isUniverseView ? 'SÀN' : 'BINANCE'}</th>
@@ -1597,7 +1597,7 @@ function App() {
                   <th>TÀI SẢN</th>
                   <th>GIÁ CUỐI</th>
                   <th>24H</th>
-                  <th title={KIJUN_SIGNAL_DESCRIPTION}>KIJUN SIGNAL</th>
+                  <th title={KIJUN_SIGNAL_DESCRIPTION}>KJ Today</th>
                   <th>DOANH SỐ 24H</th>
                   <th>SÀN</th>
                   {isOwner && <th className="action-heading"><span className="sr-only">Thao tác</span></th>}
