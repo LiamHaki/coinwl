@@ -26,12 +26,17 @@ import {
 import { dedupeAndSortCandles, fetchCandlesPage, getTimeframeConfig, TIMEFRAME_OPTIONS } from './marketCandles';
 import { fetchCoinMetadata } from './coinMetadata';
 import {
+  deleteSupabaseCoinEvent,
+  fetchSupabaseCoinEvents,
+  generateCoinEventsWithGemini,
   loadCoinEvents,
   loadShowEventsPref,
   mergeCoinEvents,
+  replaceSupabaseCoinEvents,
   saveCoinEvents,
   saveShowEventsPref,
   sortEventsDesc,
+  upsertSupabaseCoinEvents,
 } from './coinEvents';
 import CoinEventsOverlay from './CoinEventsOverlay';
 import CoinTimelineSection from './CoinTimelineSection';
@@ -111,9 +116,11 @@ export default function CoinDetailPage({
   formatCompact,
   formatPercent,
   getMarketUrl,
+  isOwner = false,
+  accessToken = '',
 }) {
   const [timeframe, setTimeframe] = useState('1d');
-  const [chartType, setChartType] = useState('line');
+  const [chartType, setChartType] = useState('candles');
   const [showKijun, setShowKijun] = useState(true);
   const [candles, setCandles] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -125,6 +132,10 @@ export default function CoinDetailPage({
   const [isLoadingMetadata, setIsLoadingMetadata] = useState(false);
   const [showEvents, setShowEvents] = useState(loadShowEventsPref);
   const [events, setEvents] = useState(() => loadCoinEvents(coin.symbol));
+  const [isLoadingEvents, setIsLoadingEvents] = useState(false);
+  const [isGeneratingEvents, setIsGeneratingEvents] = useState(false);
+  const [eventsError, setEventsError] = useState('');
+  const [eventsStatus, setEventsStatus] = useState('');
   const [eventFilter, setEventFilter] = useState('all');
   const [selectedEventId, setSelectedEventId] = useState(null);
   const [hoveredEventId, setHoveredEventId] = useState(null);
@@ -279,10 +290,30 @@ export default function CoinDetailPage({
   }, [activeTab]);
 
   useEffect(() => {
+    let cancelled = false;
     setEvents(loadCoinEvents(coin.symbol));
     setEventFilter('all');
     setSelectedEventId(null);
     setHoveredEventId(null);
+    setEventsError('');
+    setEventsStatus('');
+    setIsLoadingEvents(true);
+
+    fetchSupabaseCoinEvents(coin.symbol)
+      .then(({ events: remoteEvents, fromSupabase }) => {
+        if (cancelled) return;
+        if (fromSupabase) {
+          setEvents(remoteEvents);
+          saveCoinEvents(coin.symbol, remoteEvents);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingEvents(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [coin.symbol]);
 
   const handleToggleEvents = useCallback(() => {
@@ -293,21 +324,36 @@ export default function CoinDetailPage({
     });
   }, []);
 
-  const handleSaveEvent = useCallback((eventItem) => {
+  const handleSaveEvent = useCallback(async (eventItem) => {
+    if (!isOwner) return;
+    setEventsError('');
+    setEventsStatus('');
+    const normalized = { ...eventItem, source: eventItem.source || 'manual' };
     setEvents((current) => {
-      const exists = current.some((item) => item.id === eventItem.id);
+      const exists = current.some((item) => item.id === normalized.id);
       const next = sortEventsDesc(
         exists
-          ? current.map((item) => (item.id === eventItem.id ? eventItem : item))
-          : [...current, eventItem],
+          ? current.map((item) => (item.id === normalized.id ? normalized : item))
+          : [...current, normalized],
       );
       saveCoinEvents(coin.symbol, next);
       return next;
     });
-    setSelectedEventId(eventItem.id);
-  }, [coin.symbol]);
+    setSelectedEventId(normalized.id);
 
-  const handleDeleteEvent = useCallback((eventId) => {
+    const { error: saveError } = await upsertSupabaseCoinEvents(coin.symbol, [normalized], normalized.source);
+    if (saveError) {
+      console.error('Unable to save event to Supabase:', saveError);
+      setEventsError('Saved locally, but could not sync to Supabase. Check the coin_events migration and owner permissions.');
+    } else {
+      setEventsStatus('Event saved and published.');
+    }
+  }, [coin.symbol, isOwner]);
+
+  const handleDeleteEvent = useCallback(async (eventId) => {
+    if (!isOwner) return;
+    setEventsError('');
+    setEventsStatus('');
     setEvents((current) => {
       const next = current.filter((item) => item.id !== eventId);
       saveCoinEvents(coin.symbol, next);
@@ -315,18 +361,92 @@ export default function CoinDetailPage({
     });
     setSelectedEventId((current) => (current === eventId ? null : current));
     setHoveredEventId((current) => (current === eventId ? null : current));
-  }, [coin.symbol]);
 
-  const handleImportEvents = useCallback((incoming, strategy) => {
+    const { error: deleteError } = await deleteSupabaseCoinEvent(eventId);
+    if (deleteError) {
+      console.error('Unable to delete event from Supabase:', deleteError);
+      setEventsError('Removed locally, but could not delete from Supabase.');
+    } else {
+      setEventsStatus('Event deleted.');
+    }
+  }, [coin.symbol, isOwner]);
+
+  const handleImportEvents = useCallback(async (incoming, strategy) => {
+    if (!isOwner) return;
+    setEventsError('');
+    setEventsStatus('');
+    const taggedIncoming = incoming.map((item) => ({ ...item, source: item.source || 'import' }));
+    let mergedResult = null;
     setEvents((current) => {
-      const next = strategy === 'replace'
-        ? sortEventsDesc(incoming)
-        : mergeCoinEvents(current, incoming).events;
-      saveCoinEvents(coin.symbol, next);
-      return next;
+      if (strategy === 'replace') {
+        const next = sortEventsDesc(taggedIncoming);
+        mergedResult = { next, added: next.length, skipped: 0 };
+        saveCoinEvents(coin.symbol, next);
+        return next;
+      }
+      const merged = mergeCoinEvents(current, taggedIncoming);
+      mergedResult = { next: merged.events, added: merged.added, skipped: merged.skipped };
+      saveCoinEvents(coin.symbol, merged.events);
+      return merged.events;
     });
     setEventFilter('all');
-  }, [coin.symbol]);
+
+    const { error: syncError } = strategy === 'replace'
+      ? await replaceSupabaseCoinEvents(coin.symbol, mergedResult?.next || taggedIncoming, 'import')
+      : await upsertSupabaseCoinEvents(coin.symbol, mergedResult?.next || taggedIncoming, 'import');
+    if (syncError) {
+      console.error('Unable to sync imported events to Supabase:', syncError);
+      setEventsError('Imported locally, but could not sync to Supabase. Check the coin_events migration.');
+    } else {
+      const count = mergedResult?.added ?? taggedIncoming.length;
+      setEventsStatus(`Published ${count} event${count === 1 ? '' : 's'} to Supabase.`);
+    }
+  }, [coin.symbol, isOwner]);
+
+  const handleGenerateEvents = useCallback(async () => {
+    if (!isOwner) return;
+    if (!accessToken) {
+      setEventsError('Sign in as Owner to generate timelines with Gemini.');
+      return;
+    }
+    setIsGeneratingEvents(true);
+    setEventsError('');
+    setEventsStatus('');
+    try {
+      const { events: generated, model, articlesScanned } = await generateCoinEventsWithGemini({
+        coin,
+        metadata,
+        accessToken,
+      });
+      if (!generated.length) {
+        setEventsStatus(
+          `No major news found for ${coin.symbol} in the last 30 days${articlesScanned ? ` (${articlesScanned} articles scanned)` : ''}.`,
+        );
+        return;
+      }
+      const next = sortEventsDesc(generated);
+      setEvents(next);
+      saveCoinEvents(coin.symbol, next);
+      setEventFilter('all');
+      setSelectedEventId(null);
+      setHoveredEventId(null);
+
+      const { error: syncError } = await replaceSupabaseCoinEvents(coin.symbol, next, 'gemini');
+      if (syncError) {
+        console.error('Unable to save Gemini events to Supabase:', syncError);
+        setEventsError('Generated with Gemini and cached locally, but could not sync to Supabase. Run the coin_events migration first.');
+      } else {
+        setEventsStatus(
+          `Updated ${next.length} event${next.length === 1 ? '' : 's'} from last 30 days (${model}) and published for all visitors.`,
+        );
+      }
+    } catch (err) {
+      console.error('Unable to generate events with Gemini:', err);
+      setEventsError(err?.message || 'Unable to generate timeline with Gemini. Please try again.');
+    } finally {
+      setIsGeneratingEvents(false);
+    }
+  }, [accessToken, coin, isOwner, metadata]);
 
   const handleSelectEventFromChart = useCallback((eventId) => {
     setSelectedEventId(eventId);
@@ -893,6 +1013,11 @@ export default function CoinDetailPage({
         metadata={metadata}
         candles={candles}
         events={events}
+        isOwner={isOwner}
+        isLoadingEvents={isLoadingEvents}
+        isGeneratingEvents={isGeneratingEvents}
+        eventsError={eventsError}
+        eventsStatus={eventsStatus}
         activeFilter={eventFilter}
         onFilterChange={setEventFilter}
         selectedEventId={selectedEventId}
@@ -902,6 +1027,7 @@ export default function CoinDetailPage({
         onSaveEvent={handleSaveEvent}
         onDeleteEvent={handleDeleteEvent}
         onImportEvents={handleImportEvents}
+        onGenerateEvents={handleGenerateEvents}
         focusScrollNonce={focusScrollNonce}
       />
       </div>

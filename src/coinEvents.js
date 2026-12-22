@@ -1,3 +1,5 @@
+import { supabase } from './lib/supabase';
+
 export const EVENT_TYPES = [
   { id: 'team_news', label: 'Team news' },
   { id: 'social_hype', label: 'Social hype' },
@@ -398,4 +400,150 @@ export function matchEventToCandle(event, candles) {
     }
   }
   return best;
+}
+
+function toSupabaseEventRow(symbol, event, defaultSource = 'manual') {
+  const validSource = ['gemini', 'import', 'manual'].includes(event.source)
+    ? event.source
+    : defaultSource;
+  return {
+    id: event.id,
+    symbol,
+    timestamp: Math.round(Number(event.timestamp)),
+    date_only: Boolean(event.dateOnly),
+    title: String(event.title || '').trim(),
+    content: String(event.content || '').trim(),
+    url: sanitizeEventUrl(event.url),
+    type: normalizeEventType(event.type),
+    sentiment: normalizeSentiment(event.sentiment),
+    source: validSource,
+    updated_at: new Date().toISOString(),
+  };
+}
+
+function fromSupabaseEventRow(row) {
+  return {
+    id: String(row.id),
+    timestamp: Number(row.timestamp),
+    dateOnly: Boolean(row.date_only),
+    title: String(row.title || '').trim(),
+    content: String(row.content || '').trim(),
+    url: sanitizeEventUrl(row.url),
+    type: normalizeEventType(row.type),
+    sentiment: normalizeSentiment(row.sentiment),
+    source: row.source || 'manual',
+  };
+}
+
+export async function fetchSupabaseCoinEvents(symbol) {
+  const cleanSymbol = normalizeEventSymbol(symbol);
+  if (!cleanSymbol || !supabase) {
+    return { events: loadCoinEvents(symbol), fromSupabase: false, error: null };
+  }
+
+  const { data, error } = await supabase
+    .from('coin_events')
+    .select('id, symbol, timestamp, date_only, title, content, url, type, sentiment, source')
+    .eq('symbol', cleanSymbol)
+    .order('timestamp', { ascending: false });
+
+  if (error) {
+    return { events: loadCoinEvents(symbol), fromSupabase: false, error };
+  }
+
+  const events = sortEventsDesc((data || []).map(fromSupabaseEventRow));
+  return { events, fromSupabase: true, error: null };
+}
+
+export async function upsertSupabaseCoinEvents(symbol, events, source = 'manual') {
+  const cleanSymbol = normalizeEventSymbol(symbol);
+  if (!cleanSymbol || !supabase || !Array.isArray(events) || !events.length) return { error: null };
+  const rows = events.map((event) => toSupabaseEventRow(cleanSymbol, event, source));
+  const { error } = await supabase
+    .from('coin_events')
+    .upsert(rows, { onConflict: 'id' });
+  return { error };
+}
+
+export async function deleteSupabaseCoinEvent(eventId) {
+  if (!supabase || !eventId) return { error: null };
+  const { error } = await supabase
+    .from('coin_events')
+    .delete()
+    .eq('id', eventId);
+  return { error };
+}
+
+export async function replaceSupabaseCoinEvents(symbol, events, source = 'import') {
+  const cleanSymbol = normalizeEventSymbol(symbol);
+  if (!cleanSymbol || !supabase) return { error: null };
+  const { error: deleteError } = await supabase
+    .from('coin_events')
+    .delete()
+    .eq('symbol', cleanSymbol);
+  if (deleteError) return { error: deleteError };
+  if (!Array.isArray(events) || !events.length) return { error: null };
+  const rows = events.map((event) => toSupabaseEventRow(cleanSymbol, event, source));
+  const { error: insertError } = await supabase
+    .from('coin_events')
+    .insert(rows);
+  return { error: insertError };
+}
+
+export async function generateCoinEventsWithGemini({
+  coin,
+  metadata,
+  accessToken,
+  fetchImplementation = fetch,
+}) {
+  if (!accessToken) {
+    throw new Error('Owner sign-in is required to generate project timelines.');
+  }
+
+  const response = await fetchImplementation('/api/events', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({
+      symbol: normalizeEventSymbol(coin.symbol),
+      name: metadata?.name || coin.name || coin.symbol,
+      website: metadata?.website || '',
+      twitter: metadata?.twitter || '',
+      github: metadata?.github || '',
+    }),
+  });
+
+  const contentType = response.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new Error('Timeline API (/api/events) is not available on this host.');
+  }
+
+  const payload = await response.json();
+  if (!response.ok) {
+    throw new Error(payload?.error || `Gemini API returned HTTP ${response.status}.`);
+  }
+
+  const rawList = Array.isArray(payload.rawEvents) ? payload.rawEvents : [];
+  if (!rawList.length) {
+    return {
+      events: [],
+      model: payload.model || 'gemini-3.5-flash-lite',
+      articlesScanned: Number(payload.articlesScanned || 0),
+      generatedAt: payload.generatedAt || new Date().toISOString(),
+    };
+  }
+
+  const parsed = parseEventsJson(JSON.stringify(rawList));
+  if (!parsed.events.length) {
+    throw new Error(parsed.errors?.[0] || 'Gemini did not return any valid events.');
+  }
+
+  return {
+    events: parsed.events.map((item) => ({ ...item, source: 'gemini' })),
+    model: payload.model || 'gemini-3.5-flash-lite',
+    articlesScanned: Number(payload.articlesScanned || 0),
+    generatedAt: payload.generatedAt || new Date().toISOString(),
+  };
 }

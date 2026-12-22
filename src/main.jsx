@@ -1028,12 +1028,34 @@ function App() {
   const showMarketRowActions = activeTab === 'market' && isOwner;
   const visibleCustomMarkets = useMemo(() => {
     const normalizedSearch = search.trim().toLowerCase();
-    return coins.filter((market) => !normalizedSearch
-      || market.name.toLowerCase().includes(normalizedSearch)
-      || market.symbol.toLowerCase().includes(normalizedSearch)
-      || market.instrument.toLowerCase().includes(normalizedSearch)
-      || market.exchange.toLowerCase().includes(normalizedSearch));
-  }, [coins, search]);
+    return coins
+      .filter((market) => !normalizedSearch
+        || market.name.toLowerCase().includes(normalizedSearch)
+        || market.symbol.toLowerCase().includes(normalizedSearch)
+        || market.instrument.toLowerCase().includes(normalizedSearch)
+        || market.exchange.toLowerCase().includes(normalizedSearch))
+      .sort((left, right) => {
+        let comparison = 0;
+        if (sortBy === 'volume') {
+          const leftValue = customPrices[left.instrument]?.volume;
+          const rightValue = customPrices[right.instrument]?.volume;
+          const leftHasValue = Number.isFinite(leftValue);
+          const rightHasValue = Number.isFinite(rightValue);
+          if (leftHasValue !== rightHasValue) return leftHasValue ? -1 : 1;
+          comparison = leftHasValue ? leftValue - rightValue : left.symbol.localeCompare(right.symbol);
+        } else if (sortBy === 'volumeChange24h') {
+          const leftValue = activeKijunSignals[getKijunSignalKey(left)]?.volumeChange24h;
+          const rightValue = activeKijunSignals[getKijunSignalKey(right)]?.volumeChange24h;
+          const leftHasValue = Number.isFinite(leftValue);
+          const rightHasValue = Number.isFinite(rightValue);
+          if (leftHasValue !== rightHasValue) return leftHasValue ? -1 : 1;
+          comparison = leftHasValue ? leftValue - rightValue : left.symbol.localeCompare(right.symbol);
+        } else {
+          return 0;
+        }
+        return comparison * (sortDirection === 'asc' ? 1 : -1);
+      });
+  }, [activeKijunSignals, coins, customPrices, search, sortBy, sortDirection]);
   const pageCount = Math.max(1, Math.ceil(visibleCoins.length / TABLE_PAGE_SIZE));
   const pageStart = visibleCoins.length ? page * TABLE_PAGE_SIZE + 1 : 0;
   const pageEnd = Math.min((page + 1) * TABLE_PAGE_SIZE, visibleCoins.length);
@@ -1406,7 +1428,15 @@ function App() {
   return (
     <div className="app-shell">
       <header className="topbar">
-        <a className="brand" href="#" aria-label="Coinwatch home">
+        <a
+          className="brand"
+          href="#"
+          aria-label="Coinwatch home"
+          onClick={(event) => {
+            event.preventDefault();
+            closeCoinDetail();
+          }}
+        >
           <span className="brand-mark"><span /></span>
           <span>coin<span className="brand-accent">watch</span></span>
         </a>
@@ -1416,6 +1446,7 @@ function App() {
             type="button"
             aria-pressed={isMarketNavActive}
             onClick={() => {
+              closeCoinDetail();
               setActiveNavTarget('market');
               setActiveTab('catalog');
               setSortBy('volume');
@@ -1431,6 +1462,7 @@ function App() {
             type="button"
             aria-pressed={activeTab === 'kijun-today'}
             onClick={() => {
+              closeCoinDetail();
               setActiveNavTarget('kijun-today');
               setActiveTab('kijun-today');
               setSortBy('volume');
@@ -1451,6 +1483,7 @@ function App() {
                 key={list.id}
                 aria-pressed={isActive}
                 onClick={() => {
+                  closeCoinDetail();
                   if (list.market_type === 'binance-spot') setActiveMarketWatchlistId(list.id);
                   else setActiveMultiWatchlistId(list.id);
                   setActiveNavTarget(list.id);
@@ -1471,6 +1504,7 @@ function App() {
               type="button"
               aria-pressed={activeNavTarget !== 'market' && activeTab === 'watchlist'}
               onClick={() => {
+                closeCoinDetail();
                 setActiveNavTarget('');
                 setActiveTab('watchlist');
                 setPage(0);
@@ -1521,6 +1555,8 @@ function App() {
             formatCompact={formatCompact}
             formatPercent={formatPercent}
             getMarketUrl={getMarketUrl}
+            isOwner={isOwner}
+            accessToken={session?.access_token || ''}
           />
         ) : <>
         <section className="hero" id="overview">
@@ -2043,8 +2079,8 @@ function App() {
                   <th>24H</th>
                   <th title={KIJUN_SIGNAL_DESCRIPTION}>KJ Today</th>
                   <th title={ABOVE_KIJUN_DESCRIPTION}>Above KJ</th>
-                  <th>24H VOLUME</th>
-                  <th title="Volume change between the latest closed 1D candle and the previous 1D candle">Volume (24h%)</th>
+                  <th><button type="button" className="sort-heading" onClick={() => changeSort('volume')}>24H VOLUME <ChevronDown size={12} /></button></th>
+                  <th title="Volume change between the latest closed 1D candle and the previous 1D candle"><button type="button" className="sort-heading" onClick={() => changeSort('volumeChange24h')}>Volume (24h%) <ChevronDown size={12} /></button></th>
                   <th>EXCHANGE</th>
                   {isOwner && <th className="action-heading"><span className="sr-only">Actions</span></th>}
                 </tr>

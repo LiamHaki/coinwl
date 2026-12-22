@@ -4,8 +4,10 @@ import {
   Copy,
   ExternalLink,
   FileJson,
+  LoaderCircle,
   Pencil,
   Plus,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -391,6 +393,11 @@ export default function CoinTimelineSection({
   metadata,
   candles,
   events,
+  isOwner = false,
+  isLoadingEvents = false,
+  isGeneratingEvents = false,
+  eventsError = '',
+  eventsStatus = '',
   activeFilter,
   onFilterChange,
   selectedEventId,
@@ -400,6 +407,7 @@ export default function CoinTimelineSection({
   onSaveEvent,
   onDeleteEvent,
   onImportEvents,
+  onGenerateEvents,
   focusScrollNonce,
 }) {
   const [modalState, setModalState] = useState(null);
@@ -470,25 +478,47 @@ export default function CoinTimelineSection({
           </p>
         </div>
 
-        <div className="coin-timeline-actions">
-          <button
-            type="button"
-            className="button button-secondary timeline-action-btn"
-            onClick={() => setModalState({ mode: 'import' })}
-          >
-            <FileJson size={15} />
-            <span>Import JSON</span>
-          </button>
-          <button
-            type="button"
-            className="button button-primary timeline-action-btn"
-            onClick={() => setModalState({ mode: 'add' })}
-          >
-            <Plus size={15} />
-            <span>Add event</span>
-          </button>
-        </div>
+        {isOwner && (
+          <div className="coin-timeline-actions">
+            <button
+              type="button"
+              className="button button-primary timeline-action-btn"
+              disabled={isGeneratingEvents}
+              onClick={onGenerateEvents}
+              title="Generate and publish timeline events via Gemini API (owner only)"
+            >
+              {isGeneratingEvents
+                ? <><LoaderCircle className="is-spinning" size={15} /><span>Generating…</span></>
+                : <><Sparkles size={15} /><span>Fetch with Gemini</span></>}
+            </button>
+            <button
+              type="button"
+              className="button button-secondary timeline-action-btn"
+              onClick={() => setModalState({ mode: 'import' })}
+            >
+              <FileJson size={15} />
+              <span>Import JSON</span>
+            </button>
+            <button
+              type="button"
+              className="button button-secondary timeline-action-btn"
+              onClick={() => setModalState({ mode: 'add' })}
+            >
+              <Plus size={15} />
+              <span>Add event</span>
+            </button>
+          </div>
+        )}
       </div>
+
+      {(eventsError || eventsStatus) && (
+        <div
+          className={`timeline-status-banner ${eventsError ? 'is-error' : 'is-success'}`}
+          role={eventsError ? 'alert' : 'status'}
+        >
+          <span>{eventsError || eventsStatus}</span>
+        </div>
+      )}
 
       {availableTypes.length > 0 && (
         <div className="timeline-filter-bar" role="group" aria-label="Filter events by type">
@@ -516,26 +546,47 @@ export default function CoinTimelineSection({
 
       {events.length === 0 ? (
         <div className="timeline-empty-state">
-          <p>
-            No events logged for {coin.symbol} yet. Copy the ready-made Grok prompt to collect recent updates, or add an event manually.
-          </p>
-          <div className="timeline-empty-actions">
-            <button
-              type="button"
-              className="button button-secondary"
-              onClick={handleQuickCopyPrompt}
-            >
-              {copiedQuickPrompt ? <><Check size={15} /> Prompt copied</> : <><Copy size={15} /> Copy Grok prompt</>}
-            </button>
-            <button
-              type="button"
-              className="button button-primary"
-              onClick={() => setModalState({ mode: 'add' })}
-            >
-              <Plus size={15} />
-              <span>Add first event</span>
-            </button>
-          </div>
+          {isLoadingEvents ? (
+            <p>
+              <LoaderCircle className="is-spinning" size={15} style={{ verticalAlign: 'middle', marginRight: 6 }} />
+              Loading project timeline…
+            </p>
+          ) : isOwner ? (
+            <>
+              <p>
+                No events published for {coin.symbol} yet. Generate them automatically with Gemini, import JSON, or add manually.
+              </p>
+              <div className="timeline-empty-actions">
+                <button
+                  type="button"
+                  className="button button-primary"
+                  disabled={isGeneratingEvents}
+                  onClick={onGenerateEvents}
+                >
+                  {isGeneratingEvents
+                    ? <><LoaderCircle className="is-spinning" size={15} /><span>Generating…</span></>
+                    : <><Sparkles size={15} /><span>Fetch with Gemini</span></>}
+                </button>
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  onClick={handleQuickCopyPrompt}
+                >
+                  {copiedQuickPrompt ? <><Check size={15} /> Prompt copied</> : <><Copy size={15} /> Copy prompt</>}
+                </button>
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  onClick={() => setModalState({ mode: 'add' })}
+                >
+                  <Plus size={15} />
+                  <span>Add manually</span>
+                </button>
+              </div>
+            </>
+          ) : (
+            <p>No project timeline events have been published for {coin.symbol} yet.</p>
+          )}
         </div>
       ) : (
         <div className="timeline-table-wrap">
@@ -588,7 +639,6 @@ export default function CoinTimelineSection({
                             href={safeUrl}
                             target="_blank"
                             rel="noreferrer"
-                            title={`Open on X: ${safeUrl}`}
                             onClick={(e) => e.stopPropagation()}
                           >
                             <span>{event.title}</span>
@@ -605,50 +655,52 @@ export default function CoinTimelineSection({
 
                     <td className="timeline-cell-type">
                       <span className="timeline-type-label">{getEventTypeLabel(event.type)}</span>
-                      <div
-                        className="timeline-row-actions"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <button
-                          type="button"
-                          className="timeline-icon-action"
-                          title="Edit event"
-                          aria-label={`Edit ${event.title}`}
-                          onClick={() => {
-                            setConfirmDeleteId(null);
-                            setModalState({ mode: 'edit', event });
-                          }}
+                      {isOwner && (
+                        <div
+                          className="timeline-row-actions"
+                          onClick={(e) => e.stopPropagation()}
                         >
-                          <Pencil size={14} />
-                        </button>
-                        {isConfirmingDelete ? (
                           <button
                             type="button"
-                            className="timeline-confirm-delete"
+                            className="timeline-icon-action"
+                            title="Edit event"
+                            aria-label={`Edit ${event.title}`}
                             onClick={() => {
-                              onDeleteEvent(event.id);
                               setConfirmDeleteId(null);
+                              setModalState({ mode: 'edit', event });
                             }}
                           >
-                            Confirm
+                            <Pencil size={14} />
                           </button>
-                        ) : (
-                          <button
-                            type="button"
-                            className="timeline-icon-action is-danger"
-                            title="Delete event"
-                            aria-label={`Delete ${event.title}`}
-                            onClick={() => setConfirmDeleteId(event.id)}
-                            onBlur={() => {
-                              window.setTimeout(() => {
-                                setConfirmDeleteId((current) => (current === event.id ? null : current));
-                              }, 150);
-                            }}
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        )}
-                      </div>
+                          {isConfirmingDelete ? (
+                            <button
+                              type="button"
+                              className="timeline-confirm-delete"
+                              onClick={() => {
+                                onDeleteEvent(event.id);
+                                setConfirmDeleteId(null);
+                              }}
+                            >
+                              Confirm
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="timeline-icon-action is-danger"
+                              title="Delete event"
+                              aria-label={`Delete ${event.title}`}
+                              onClick={() => setConfirmDeleteId(event.id)}
+                              onBlur={() => {
+                                window.setTimeout(() => {
+                                  setConfirmDeleteId((current) => (current === event.id ? null : current));
+                                }, 150);
+                              }}
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </td>
                   </tr>
                 );
@@ -664,12 +716,12 @@ export default function CoinTimelineSection({
             Showing <strong>{filteredEvents.length}</strong> of <strong>{events.length}</strong> event{events.length === 1 ? '' : 's'}
           </span>
           <span className="footer-source">
-            Stored locally in browser
+            Shared via Supabase · Owner-curated
           </span>
         </div>
       )}
 
-      {modalState?.mode === 'import' && (
+      {isOwner && modalState?.mode === 'import' && (
         <ImportEventsModal
           coin={coin}
           metadata={metadata}
@@ -682,7 +734,7 @@ export default function CoinTimelineSection({
         />
       )}
 
-      {(modalState?.mode === 'add' || modalState?.mode === 'edit') && (
+      {isOwner && (modalState?.mode === 'add' || modalState?.mode === 'edit') && (
         <EventFormModal
           coin={coin}
           initialEvent={modalState.mode === 'edit' ? modalState.event : null}

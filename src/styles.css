@@ -2395,6 +2395,82 @@ tr:hover .row-action, .row-action:focus-visible { opacity: 1; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.onchain-label-badge {
+  display: inline-flex;
+  align-items: center;
+  max-width: 175px;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  border: 1px solid var(--border-hairline);
+  background-color: var(--bg-subtle);
+  color: var(--text-ink-soft);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.onchain-label-badge.is-cex {
+  border-color: rgba(202, 138, 4, 0.35);
+  background-color: rgba(202, 138, 4, 0.12);
+  color: #92660a;
+}
+.onchain-label-badge.is-mm {
+  border-color: rgba(124, 58, 237, 0.32);
+  background-color: rgba(124, 58, 237, 0.1);
+  color: #6d28d9;
+}
+.onchain-label-badge.is-bridge {
+  border-color: rgba(22, 58, 74, 0.3);
+  background-color: rgba(22, 58, 74, 0.1);
+  color: var(--accent-petrol);
+}
+.onchain-label-badge.is-dex {
+  border-color: rgba(46, 111, 84, 0.3);
+  background-color: rgba(46, 111, 84, 0.1);
+  color: var(--accent-forest);
+}
+.onchain-label-badge.is-treasury {
+  border-color: rgba(37, 99, 235, 0.28);
+  background-color: rgba(37, 99, 235, 0.09);
+  color: #1d4ed8;
+}
+.onchain-label-badge.is-burn {
+  border-color: rgba(184, 74, 74, 0.3);
+  background-color: rgba(184, 74, 74, 0.1);
+  color: var(--accent-crimson);
+}
+:root[data-theme="dark"] .onchain-label-badge.is-cex {
+  border-color: rgba(230, 201, 122, 0.32);
+  background-color: rgba(230, 201, 122, 0.12);
+  color: #e6c97a;
+}
+:root[data-theme="dark"] .onchain-label-badge.is-mm {
+  border-color: rgba(196, 181, 253, 0.3);
+  background-color: rgba(139, 92, 246, 0.16);
+  color: #c4b5fd;
+}
+:root[data-theme="dark"] .onchain-label-badge.is-bridge {
+  border-color: rgba(138, 180, 248, 0.3);
+  background-color: rgba(138, 180, 248, 0.12);
+  color: #8ab4f8;
+}
+:root[data-theme="dark"] .onchain-label-badge.is-dex {
+  border-color: rgba(109, 213, 140, 0.28);
+  background-color: rgba(109, 213, 140, 0.12);
+  color: #6dd58c;
+}
+:root[data-theme="dark"] .onchain-label-badge.is-treasury {
+  border-color: rgba(147, 197, 253, 0.28);
+  background-color: rgba(59, 130, 246, 0.14);
+  color: #93c5fd;
+}
+:root[data-theme="dark"] .onchain-label-badge.is-burn {
+  border-color: rgba(242, 139, 130, 0.3);
+  background-color: rgba(242, 139, 130, 0.12);
+  color: #f28b82;
+}
 .onchain-addr-action {
   width: 24px;
   height: 24px;
@@ -2476,6 +2552,25 @@ tr:hover .row-action, .row-action:focus-visible { opacity: 1; }
   font-size: 12px;
   font-weight: 600;
 }
+.timeline-status-banner {
+  margin: 0 0 14px;
+  padding: 10px 14px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 12px;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.timeline-status-banner.is-error {
+  border-color: rgba(184, 74, 74, 0.35);
+  background-color: var(--btn-stop-active-bg);
+  color: var(--btn-stop-active-fg);
+}
+.timeline-status-banner.is-success {
+  border-color: rgba(46, 111, 84, 0.3);
+  background-color: var(--notice-bg);
+  color: var(--notice-fg);
+}
+
 .onchain-delta-loading {
   color: var(--text-muted);
   font-size: 11px;

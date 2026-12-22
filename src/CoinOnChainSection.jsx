@@ -28,6 +28,11 @@ import {
   shortenAddress,
   subtractDaysIso,
 } from './onChainHolders';
+import {
+  hasCommunityLabelDataset,
+  loadWalletLabels,
+  resolveWalletLabel,
+} from './walletLabels';
 
 const RANGE_OPTIONS = [
   { id: '24h', label: '24H', days: 1 },
@@ -64,6 +69,7 @@ export default function CoinOnChainSection({ coin, metadata, isLoadingMetadata, 
   const [isLoading, setIsLoading] = useState(false);
   const [isLoadingCustom, setIsLoadingCustom] = useState(false);
   const [error, setError] = useState('');
+  const [labelData, setLabelData] = useState({ map: null, count: 0, source: '' });
   const requestIdRef = useRef(0);
 
   const activeContract = useMemo(() => {
@@ -305,17 +311,47 @@ export default function CoinOnChainSection({ coin, metadata, isLoadingMetadata, 
     };
   }, [activeContract, currentSnapshot, historicalSnapshots, isUsingWrappedProxy, nativeLiveSource]);
 
+  const activeChainId = activeEndSnapshot?.chain || activeContract?.chain || nativeLiveSource?.chain || '';
+
+  useEffect(() => {
+    if (!activeChainId) {
+      setLabelData({ map: null, count: 0, source: '' });
+      return undefined;
+    }
+    let cancelled = false;
+    loadWalletLabels(activeChainId).then((result) => {
+      if (!cancelled) setLabelData(result);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeChainId]);
+
+  const enrichedRows = useMemo(
+    () => rows.map((row) => ({
+      ...row,
+      resolvedLabel: resolveWalletLabel(row.address, row.label, labelData.map),
+    })),
+    [labelData.map, rows],
+  );
+
+  const labeledCount = useMemo(
+    () => enrichedRows.filter((row) => Boolean(row.resolvedLabel)).length,
+    [enrichedRows],
+  );
+
   const filteredRows = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
-    if (!query) return rows;
-    return rows.filter(
+    if (!query) return enrichedRows;
+    return enrichedRows.filter(
       (row) =>
         row.address.toLowerCase().includes(query)
-        || (row.label && row.label.toLowerCase().includes(query)),
+        || (row.label && row.label.toLowerCase().includes(query))
+        || (row.resolvedLabel?.name && row.resolvedLabel.name.toLowerCase().includes(query))
+        || (row.resolvedLabel?.category && row.resolvedLabel.category.toLowerCase().includes(query)),
     );
-  }, [rows, searchQuery]);
+  }, [enrichedRows, searchQuery]);
 
-  const activeChainId = activeEndSnapshot?.chain || activeContract?.chain || nativeLiveSource?.chain || '';
   const chainInfo = getChainInfo(activeChainId);
   const displaySymbol = isUsingWrappedProxy ? nativeLiveSource.displaySymbol : coin.symbol;
   const hasHistoricalDeltas = Boolean(
@@ -621,7 +657,17 @@ export default function CoinOnChainSection({ coin, metadata, isLoadingMetadata, 
                             <span className="onchain-addr-mono" title={row.address}>
                               {shortenAddress(row.address)}
                             </span>
-                            {row.label && <span className="onchain-addr-label" title={row.label}>{row.label}</span>}
+                            {row.resolvedLabel && (
+                              <span
+                                className={`onchain-label-badge is-${row.resolvedLabel.category}`}
+                                title={[
+                                  row.resolvedLabel.name,
+                                  row.resolvedLabel.tags?.length ? `[${row.resolvedLabel.tags.join(', ')}]` : '',
+                                ].filter(Boolean).join(' ')}
+                              >
+                                {row.resolvedLabel.name}
+                              </span>
+                            )}
                             <button
                               type="button"
                               className="onchain-addr-action"
@@ -703,9 +749,13 @@ export default function CoinOnChainSection({ coin, metadata, isLoadingMetadata, 
             <span>
               As of {activeEndSnapshot.snapshotDate}
               {activeEndSnapshot.contractAddress && ` · Contract ${shortenAddress(activeEndSnapshot.contractAddress)}`}
+              {labeledCount > 0 && ` · ${labeledCount} labeled`}
             </span>
             <span className="footer-source">
               Source <strong>{SOURCE_LABELS[dataSource] || 'Live API'}</strong>
+              {hasCommunityLabelDataset(activeChainId) && labelData.count > 0 && (
+                <> · Labels <strong>etherscan-labels ({labelData.count.toLocaleString()})</strong></>
+              )}
             </span>
           </div>
         </>
