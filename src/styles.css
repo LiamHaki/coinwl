@@ -657,7 +657,7 @@ h1 span { color: var(--text-muted); font-weight: 500; }
 /* Borderless Table with Rounded Hover Rows */
 .watchlist-table {
   width: 100%;
-  min-width: 980px;
+  min-width: 860px;
   border-collapse: collapse;
   text-align: left;
 }

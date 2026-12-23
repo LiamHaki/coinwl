@@ -30,6 +30,7 @@ import { seedCoins } from './data/seedCoins';
 import { supabase } from './lib/supabase';
 import { fetchMarketUniverse } from './marketUniverse';
 import { fetchMarketPrices } from './marketPrices';
+import { fetchMarketCaps, getCoinMarketCap } from './marketCaps';
 import CoinDetailPage from './CoinDetailPage';
 import {
   countKijunSignals,
@@ -44,6 +45,7 @@ const BINANCE_API = 'https://api.binance.com/api/v3';
 const REFRESH_INTERVAL = 30_000;
 const KIJUN_REFRESH_INTERVAL = 15 * 60_000;
 const CATALOG_REFRESH_INTERVAL = 6 * 60 * 60_000;
+const MARKET_CAP_REFRESH_INTERVAL = 10 * 60_000;
 const TABLE_PAGE_SIZE = 100;
 const DEFAULT_WATCHLIST_NAME = 'Danh sách mặc định';
 const KIJUN_SIGNAL_DESCRIPTION = 'A daily task updates the 1D candle snapshot after 07:05 UTC+7 (00:05 UTC). YES when low < Kijun, close > Kijun, and close > open on the closed 1D candle.';
@@ -402,6 +404,7 @@ function Modal({ title, eyebrow, onClose, children, className = '' }) {
 function App() {
   const [watchlists, setWatchlists] = useState([]);
   const [marketUniverse, setMarketUniverse] = useState([]);
+  const [marketCaps, setMarketCaps] = useState({});
   const [isLoadingCatalog, setIsLoadingCatalog] = useState(false);
   const [catalogError, setCatalogError] = useState('');
   const [activeMarketWatchlistId, setActiveMarketWatchlistId] = useState('');
@@ -523,6 +526,24 @@ function App() {
     const intervalId = window.setInterval(refreshMarketCatalog, CATALOG_REFRESH_INTERVAL);
     return () => window.clearInterval(intervalId);
   }, [refreshMarketCatalog]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadMarketCaps = async () => {
+      try {
+        const nextCaps = await fetchMarketCaps();
+        if (!cancelled) setMarketCaps(nextCaps);
+      } catch (error) {
+        console.error('Unable to load market caps:', error);
+      }
+    };
+    loadMarketCaps();
+    const intervalId = window.setInterval(loadMarketCaps, MARKET_CAP_REFRESH_INTERVAL);
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, []);
 
   const loadWatchlist = useCallback(async () => {
     if (!supabase) return;
@@ -975,6 +996,13 @@ function App() {
           const rightHasValue = Number.isFinite(rightValue);
           if (leftHasValue !== rightHasValue) return leftHasValue ? -1 : 1;
           comparison = leftHasValue ? leftValue - rightValue : left.symbol.localeCompare(right.symbol);
+        } else if (sortBy === 'marketCap') {
+          const leftValue = getCoinMarketCap(left.symbol, marketCaps);
+          const rightValue = getCoinMarketCap(right.symbol, marketCaps);
+          const leftHasValue = Number.isFinite(leftValue);
+          const rightHasValue = Number.isFinite(rightValue);
+          if (leftHasValue !== rightHasValue) return leftHasValue ? -1 : 1;
+          comparison = leftHasValue ? leftValue - rightValue : left.symbol.localeCompare(right.symbol);
         } else if (sortBy === 'symbol') {
           comparison = left.symbol.localeCompare(right.symbol);
         } else {
@@ -987,7 +1015,7 @@ function App() {
         }
         return comparison * (sortDirection === 'asc' ? 1 : -1);
       });
-  }, [activeKijunSignals, activeTab, coins, prices, search, sortBy, sortDirection]);
+  }, [activeKijunSignals, activeTab, coins, marketCaps, prices, search, sortBy, sortDirection]);
 
   const gainers = useMemo(
     () => coins.filter((coin) => (prices[coin.instrument]?.change ?? 0) > 0).length,
@@ -1050,12 +1078,19 @@ function App() {
           const rightHasValue = Number.isFinite(rightValue);
           if (leftHasValue !== rightHasValue) return leftHasValue ? -1 : 1;
           comparison = leftHasValue ? leftValue - rightValue : left.symbol.localeCompare(right.symbol);
+        } else if (sortBy === 'marketCap') {
+          const leftValue = getCoinMarketCap(left.symbol, marketCaps);
+          const rightValue = getCoinMarketCap(right.symbol, marketCaps);
+          const leftHasValue = Number.isFinite(leftValue);
+          const rightHasValue = Number.isFinite(rightValue);
+          if (leftHasValue !== rightHasValue) return leftHasValue ? -1 : 1;
+          comparison = leftHasValue ? leftValue - rightValue : left.symbol.localeCompare(right.symbol);
         } else {
           return 0;
         }
         return comparison * (sortDirection === 'asc' ? 1 : -1);
       });
-  }, [activeKijunSignals, coins, customPrices, search, sortBy, sortDirection]);
+  }, [activeKijunSignals, coins, customPrices, marketCaps, search, sortBy, sortDirection]);
   const pageCount = Math.max(1, Math.ceil(visibleCoins.length / TABLE_PAGE_SIZE));
   const pageStart = visibleCoins.length ? page * TABLE_PAGE_SIZE + 1 : 0;
   const pageEnd = Math.min((page + 1) * TABLE_PAGE_SIZE, visibleCoins.length);
@@ -1859,10 +1894,9 @@ function App() {
                   <th><button type="button" className="sort-heading" onClick={() => changeSort('change')}>24H <ChevronDown size={12} /></button></th>
                   <th title={KIJUN_SIGNAL_DESCRIPTION}>KJ Today</th>
                   <th title={ABOVE_KIJUN_DESCRIPTION}>Above KJ</th>
-                  <th className="range-heading">24H RANGE</th>
                   <th><button type="button" className="sort-heading" onClick={() => changeSort('volume')}>24H VOLUME <ChevronDown size={12} /></button></th>
                   <th title="Volume change between the latest closed 1D candle and the previous 1D candle"><button type="button" className="sort-heading" onClick={() => changeSort('volumeChange24h')}>Volume (24h%) <ChevronDown size={12} /></button></th>
-                  <th className="chart-heading">{isUniverseView ? 'EXCHANGE' : 'BINANCE'}</th>
+                  <th><button type="button" className="sort-heading" onClick={() => changeSort('marketCap')}>MARKET CAP <ChevronDown size={12} /></button></th>
                   {showMarketRowActions && <th className="action-heading"><span className="sr-only">Actions</span></th>}
                 </tr>
               </thead>
@@ -1870,15 +1904,6 @@ function App() {
                 {paginatedCoins.map((coin, coinIndex) => {
                   const ticker = prices[coin.instrument];
                   const isPositive = (ticker?.change ?? 0) >= 0;
-                  const marketUrl = coin.provider === 'hyperliquid'
-                    ? `https://app.hyperliquid.xyz/trade/${encodeURIComponent(coin.symbol)}`
-                    : coin.provider === 'binance-futures'
-                      ? `https://www.binance.com/en/futures/${encodeURIComponent(coin.instrument)}`
-                      : coin.provider === 'okx'
-                        ? `https://www.okx.com/trade-spot/${encodeURIComponent(coin.instrument.toLowerCase())}`
-                        : coin.provider === 'coinbase'
-                          ? `https://www.coinbase.com/advanced-trade/spot/${encodeURIComponent(coin.instrument)}`
-                          : `https://www.binance.com/en/trade/${encodeURIComponent(coin.symbol)}_USDT`;
                   return (
                     <tr
                       key={`${coin.provider}:${coin.instrument}`}
@@ -1930,20 +1955,6 @@ function App() {
                       <td className="kijun-cell">
                         <AboveKijunSignal signal={activeKijunSignals[getKijunSignalKey(coin)]} />
                       </td>
-                      <td>
-                        {ticker && Number.isFinite(ticker.low) && Number.isFinite(ticker.high) ? (() => {
-                          const rangePct = Math.min(96, Math.max(4, ((ticker.price - ticker.low) / (ticker.high - ticker.low || 1)) * 100));
-                          return (
-                            <div className="range-cell">
-                              <div className="range-values"><span>{formatPrice(ticker.low)}</span><span>{formatPrice(ticker.high)}</span></div>
-                              <div className={`range-track ${isPositive ? 'range-track-positive' : 'range-track-negative'}`}>
-                                <div className="range-fill" style={{ width: `${rangePct}%` }} />
-                                <span style={{ left: `${rangePct}%` }} />
-                              </div>
-                            </div>
-                          );
-                        })() : <span className="muted-value">—</span>}
-                      </td>
                       <td className="volume-cell">{ticker ? formatCompact(ticker.volume) : <span className="muted-value">—</span>}</td>
                       <td>
                         {(() => {
@@ -1956,10 +1967,11 @@ function App() {
                           );
                         })()}
                       </td>
-                      <td>
-                        <a className="market-link" href={marketUrl} target="_blank" rel="noreferrer" aria-label={`Open ${coin.symbol} on ${coin.exchange}`}>
-                          {isUniverseView ? coin.exchange : 'Spot'} <ExternalLink size={12} />
-                        </a>
+                      <td className="volume-cell">
+                        {(() => {
+                          const mcap = getCoinMarketCap(coin.symbol, marketCaps);
+                          return mcap !== null ? formatCompact(mcap) : <span className="muted-value">—</span>;
+                        })()}
                       </td>
                       {showMarketRowActions && (
                         <td className="action-cell">
@@ -1972,7 +1984,7 @@ function App() {
                   );
                 })}
                 {!visibleCoins.length && (
-                  <tr><td className="empty-cell" colSpan={showMarketRowActions ? 12 : 11}>
+                  <tr><td className="empty-cell" colSpan={showMarketRowActions ? 11 : 10}>
                     {activeTab === 'catalog' && isLoadingCatalog
                       ? <><LoaderCircle className="is-spinning" size={16} /> Loading market catalog...</>
                       : (activeTab === 'kijun-today' || activeTab === 'above-kj') && (isLoadingCatalog || isLoadingMarketKijunSignals)
@@ -2081,7 +2093,7 @@ function App() {
                   <th title={ABOVE_KIJUN_DESCRIPTION}>Above KJ</th>
                   <th><button type="button" className="sort-heading" onClick={() => changeSort('volume')}>24H VOLUME <ChevronDown size={12} /></button></th>
                   <th title="Volume change between the latest closed 1D candle and the previous 1D candle"><button type="button" className="sort-heading" onClick={() => changeSort('volumeChange24h')}>Volume (24h%) <ChevronDown size={12} /></button></th>
-                  <th>EXCHANGE</th>
+                  <th><button type="button" className="sort-heading" onClick={() => changeSort('marketCap')}>MARKET CAP <ChevronDown size={12} /></button></th>
                   {isOwner && <th className="action-heading"><span className="sr-only">Actions</span></th>}
                 </tr>
               </thead>
@@ -2089,15 +2101,6 @@ function App() {
                 {paginatedCustomMarkets.map((market) => {
                   const ticker = customPrices[market.instrument];
                   const isPositive = (ticker?.change ?? 0) >= 0;
-                  const marketUrl = market.provider === 'binance-futures'
-                    ? `https://www.binance.com/en/futures/${market.instrument}`
-                    : market.provider === 'binance-spot'
-                      ? `https://www.binance.com/en/trade/${market.symbol}_USDT?type=spot`
-                      : market.provider === 'okx'
-                        ? `https://www.okx.com/trade-spot/${market.instrument.toLowerCase()}`
-                        : market.provider === 'coinbase'
-                          ? `https://www.coinbase.com/advanced-trade/spot/${market.instrument}`
-                          : `https://app.hyperliquid.xyz/trade/${market.symbol}`;
                   return (
                     <tr
                       key={market.instrument}
@@ -2158,10 +2161,11 @@ function App() {
                           );
                         })()}
                       </td>
-                      <td>
-                        <a className="market-link" href={marketUrl} target="_blank" rel="noreferrer">
-                          {market.exchange} <ExternalLink size={12} />
-                        </a>
+                      <td className="volume-cell">
+                        {(() => {
+                          const mcap = getCoinMarketCap(market.symbol, marketCaps);
+                          return mcap !== null ? formatCompact(mcap) : <span className="muted-value">—</span>;
+                        })()}
                       </td>
                       {isOwner && (
                         <td className="action-cell">
