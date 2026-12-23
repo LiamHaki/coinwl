@@ -530,6 +530,7 @@ export async function generateCoinEventsWithGemini({
     return {
       events: [],
       model: payload.model || 'gemini-3.5-flash-lite',
+      newsSource: payload.source || 'Tree News',
       articlesScanned: Number(payload.articlesScanned || 0),
       generatedAt: payload.generatedAt || new Date().toISOString(),
     };
@@ -543,6 +544,7 @@ export async function generateCoinEventsWithGemini({
   return {
     events: parsed.events.map((item) => ({ ...item, source: 'gemini' })),
     model: payload.model || 'gemini-3.5-flash-lite',
+    newsSource: payload.source || 'Tree News',
     articlesScanned: Number(payload.articlesScanned || 0),
     generatedAt: payload.generatedAt || new Date().toISOString(),
   };

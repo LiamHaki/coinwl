@@ -2,9 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   calculateKijun,
+  countAboveKijunSignals,
   countKijunSignals,
+  getAboveKijunMarkets,
   getKijunYesMarkets,
   isBullishKijunCross,
+  isStablecoinMarket,
   KIJUN_PERIOD,
 } from './kijun.js';
 
@@ -84,4 +87,55 @@ test('selects only markets with a confirmed YES signal for KJ today', () => {
   };
 
   assert.deepEqual(getKijunYesMarkets(markets, signals), [markets[0]]);
+});
+
+test('isStablecoinMarket detects known and pattern-matched stablecoins without false positives', () => {
+  const stablecoins = [
+    { symbol: 'USDC', name: 'USDC' },
+    { symbol: 'FDUSD', name: 'FDUSD' },
+    { symbol: 'USDE', name: 'Ethena USDe' },
+    { symbol: 'U', name: 'United Stables' },
+    { symbol: 'RLUSD', name: 'Ripple USD' },
+    { symbol: 'EURI', name: 'EURI' },
+    { symbol: 'EUR', name: 'EUR' },
+    { symbol: 'USD1', name: 'USD1' },
+    { symbol: 'FRAX', name: 'FRAX' },
+    { symbol: 'USTC', name: 'USTC' },
+    { symbol: 'NEWUSD', name: 'New Dollar' },
+  ];
+  for (const coin of stablecoins) {
+    assert.equal(isStablecoinMarket(coin), true, `Expected ${coin.symbol} to be treated as stablecoin`);
+  }
+
+  const nonStablecoins = [
+    { symbol: 'BTC', name: 'Bitcoin' },
+    { symbol: 'ETH', name: 'Ethereum' },
+    { symbol: 'SOL', name: 'Solana' },
+    { symbol: 'AUDIO', name: 'Audius' },
+    { symbol: 'PAXG', name: 'PAX Gold' },
+    { symbol: 'STABLE', name: 'STABLE' },
+  ];
+  for (const coin of nonStablecoins) {
+    assert.equal(isStablecoinMarket(coin), false, `Did not expect ${coin.symbol} to be treated as stablecoin`);
+  }
+});
+
+test('Kijun counts and lists exclude stablecoins even when snapshot reports YES or aboveKijun', () => {
+  const markets = [
+    { provider: 'binance-spot', instrument: 'BTCUSDT', symbol: 'BTC', name: 'Bitcoin' },
+    { provider: 'binance-spot', instrument: 'USDCUSDT', symbol: 'USDC', name: 'USDC' },
+    { provider: 'binance-spot', instrument: 'UUSDT', symbol: 'U', name: 'United Stables' },
+    { provider: 'binance-spot', instrument: 'RLUSDUSDT', symbol: 'RLUSD', name: 'Ripple USD' },
+  ];
+  const signals = {
+    'binance-spot:BTCUSDT': { status: 'yes', aboveKijun: true },
+    'binance-spot:USDCUSDT': { status: 'yes', aboveKijun: true },
+    'binance-spot:UUSDT': { status: 'yes', aboveKijun: true },
+    'binance-spot:RLUSDUSDT': { status: 'no', aboveKijun: true },
+  };
+
+  assert.equal(countKijunSignals(markets, signals), 1);
+  assert.deepEqual(getKijunYesMarkets(markets, signals), [markets[0]]);
+  assert.equal(countAboveKijunSignals(markets, signals), 1);
+  assert.deepEqual(getAboveKijunMarkets(markets, signals), [markets[0]]);
 });

@@ -22,25 +22,56 @@ import {
   LoaderCircle,
   MessageSquare,
   RefreshCw,
+  SlidersHorizontal,
+  ThumbsDown,
+  ThumbsUp,
+  X,
 } from 'lucide-react';
 import { dedupeAndSortCandles, fetchCandlesPage, getTimeframeConfig, TIMEFRAME_OPTIONS } from './marketCandles';
 import { fetchCoinMetadata } from './coinMetadata';
+import { isStablecoinMarket } from './kijun';
 import {
-  deleteSupabaseCoinEvent,
-  fetchSupabaseCoinEvents,
-  generateCoinEventsWithGemini,
-  loadCoinEvents,
+  DEFAULT_INDICATORS,
+  computeATR,
+  computeBollingerBands,
+  computeEMA,
+  computeIchimoku,
+  computeMACD,
+  computeRSI,
+  computeSMA,
+  computeStochRSI,
+  computeSupertrend,
+  computeVWAP,
+  loadIndicatorPrefs,
+  saveIndicatorPrefs,
+} from './chartIndicators';
+import TradingViewWidget from './TradingViewWidget';
+import {
   loadShowEventsPref,
-  mergeCoinEvents,
-  replaceSupabaseCoinEvents,
-  saveCoinEvents,
   saveShowEventsPref,
-  sortEventsDesc,
-  upsertSupabaseCoinEvents,
 } from './coinEvents';
+import { fetchTreeNewsForCoin } from './treeNews';
+import { getCoinVoteScore, getTodayVoteCounts } from './coinVotes';
 import CoinEventsOverlay from './CoinEventsOverlay';
 import CoinTimelineSection from './CoinTimelineSection';
 import CoinOnChainSection from './CoinOnChainSection';
+import { BTC_BENCHMARK_MARKET, computeRelativePerformance } from './btcComparison';
+
+const BTC_BENCHMARK_CACHE_TTL_MS = 5 * 60 * 1000;
+const btcBenchmarkCache = new Map();
+
+async function loadBtcBenchmarkCandles(timeframeId) {
+  const cached = btcBenchmarkCache.get(timeframeId);
+  if (cached && Date.now() - cached.fetchedAt < BTC_BENCHMARK_CACHE_TTL_MS) {
+    return cached.candles;
+  }
+  const page = await fetchCandlesPage(BTC_BENCHMARK_MARKET, timeframeId);
+  const rows = Array.isArray(page?.candles) ? page.candles : [];
+  if (rows.length) {
+    btcBenchmarkCache.set(timeframeId, { fetchedAt: Date.now(), candles: rows });
+  }
+  return rows;
+}
 
 function getPriceFormat(referencePrice) {
   if (!Number.isFinite(referencePrice) || referencePrice <= 0) {
@@ -118,6 +149,10 @@ export default function CoinDetailPage({
   getMarketUrl,
   isOwner = false,
   accessToken = '',
+  marketCap = null,
+  coinVote = null,
+  onVoteCoin = null,
+  isSavingVote = false,
 }) {
   const [timeframe, setTimeframe] = useState('1d');
   const [chartType, setChartType] = useState('candles');
@@ -131,26 +166,31 @@ export default function CoinDetailPage({
   const [metadata, setMetadata] = useState(null);
   const [isLoadingMetadata, setIsLoadingMetadata] = useState(false);
   const [showEvents, setShowEvents] = useState(loadShowEventsPref);
-  const [events, setEvents] = useState(() => loadCoinEvents(coin.symbol));
+  const [events, setEvents] = useState([]);
   const [isLoadingEvents, setIsLoadingEvents] = useState(false);
-  const [isGeneratingEvents, setIsGeneratingEvents] = useState(false);
   const [eventsError, setEventsError] = useState('');
-  const [eventsStatus, setEventsStatus] = useState('');
   const [eventFilter, setEventFilter] = useState('all');
   const [selectedEventId, setSelectedEventId] = useState(null);
   const [hoveredEventId, setHoveredEventId] = useState(null);
   const [focusScrollNonce, setFocusScrollNonce] = useState(0);
   const [activeTab, setActiveTab] = useState('fa');
   const [chartRevision, setChartRevision] = useState(0);
+  const [indicators, setIndicators] = useState(() => loadIndicatorPrefs());
+  const [showIndicatorsMenu, setShowIndicatorsMenu] = useState(false);
+  const [indicatorSearch, setIndicatorSearch] = useState('');
+  const [btcCandles, setBtcCandles] = useState([]);
 
   const chartHostRef = useRef(null);
+  const indicatorsMenuRef = useRef(null);
   const chartRef = useRef(null);
   const priceSeriesRef = useRef(null);
   const kijunSeriesRef = useRef(null);
   const volumeSeriesRef = useRef(null);
   const kijunLineRef = useRef(null);
+  const indicatorSeriesRef = useRef([]);
   const candlesRef = useRef([]);
   const requestIdRef = useRef(0);
+  const eventsRequestIdRef = useRef(0);
   const isLoadingOlderRef = useRef(false);
   const hasMoreOlderRef = useRef(false);
   const shouldFitRef = useRef(true);
@@ -289,32 +329,43 @@ export default function CoinDetailPage({
     return () => window.cancelAnimationFrame(frame);
   }, [activeTab]);
 
+  const loadTreeNews = useCallback(async (forceRefresh = false) => {
+    const requestId = eventsRequestIdRef.current + 1;
+    eventsRequestIdRef.current = requestId;
+    setIsLoadingEvents(true);
+    setEventsError('');
+
+    try {
+      const items = await fetchTreeNewsForCoin({
+        symbol: coin.symbol,
+        name: metadata?.name || coin.name || coin.symbol,
+        forceRefresh,
+      });
+      if (eventsRequestIdRef.current !== requestId) return;
+      setEvents(items);
+    } catch (err) {
+      if (eventsRequestIdRef.current !== requestId) return;
+      console.error('Unable to load Tree News feed:', err);
+      setEventsError(err?.message || 'Unable to load live news from Tree News.');
+    } finally {
+      if (eventsRequestIdRef.current === requestId) {
+        setIsLoadingEvents(false);
+      }
+    }
+  }, [coin.symbol, coin.name, metadata?.name]);
+
   useEffect(() => {
-    let cancelled = false;
-    setEvents(loadCoinEvents(coin.symbol));
+    setEvents([]);
     setEventFilter('all');
     setSelectedEventId(null);
     setHoveredEventId(null);
     setEventsError('');
-    setEventsStatus('');
-    setIsLoadingEvents(true);
-
-    fetchSupabaseCoinEvents(coin.symbol)
-      .then(({ events: remoteEvents, fromSupabase }) => {
-        if (cancelled) return;
-        if (fromSupabase) {
-          setEvents(remoteEvents);
-          saveCoinEvents(coin.symbol, remoteEvents);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setIsLoadingEvents(false);
-      });
+    loadTreeNews(false);
 
     return () => {
-      cancelled = true;
+      eventsRequestIdRef.current += 1;
     };
-  }, [coin.symbol]);
+  }, [loadTreeNews]);
 
   const handleToggleEvents = useCallback(() => {
     setShowEvents((current) => {
@@ -323,130 +374,6 @@ export default function CoinDetailPage({
       return next;
     });
   }, []);
-
-  const handleSaveEvent = useCallback(async (eventItem) => {
-    if (!isOwner) return;
-    setEventsError('');
-    setEventsStatus('');
-    const normalized = { ...eventItem, source: eventItem.source || 'manual' };
-    setEvents((current) => {
-      const exists = current.some((item) => item.id === normalized.id);
-      const next = sortEventsDesc(
-        exists
-          ? current.map((item) => (item.id === normalized.id ? normalized : item))
-          : [...current, normalized],
-      );
-      saveCoinEvents(coin.symbol, next);
-      return next;
-    });
-    setSelectedEventId(normalized.id);
-
-    const { error: saveError } = await upsertSupabaseCoinEvents(coin.symbol, [normalized], normalized.source);
-    if (saveError) {
-      console.error('Unable to save event to Supabase:', saveError);
-      setEventsError('Saved locally, but could not sync to Supabase. Check the coin_events migration and owner permissions.');
-    } else {
-      setEventsStatus('Event saved and published.');
-    }
-  }, [coin.symbol, isOwner]);
-
-  const handleDeleteEvent = useCallback(async (eventId) => {
-    if (!isOwner) return;
-    setEventsError('');
-    setEventsStatus('');
-    setEvents((current) => {
-      const next = current.filter((item) => item.id !== eventId);
-      saveCoinEvents(coin.symbol, next);
-      return next;
-    });
-    setSelectedEventId((current) => (current === eventId ? null : current));
-    setHoveredEventId((current) => (current === eventId ? null : current));
-
-    const { error: deleteError } = await deleteSupabaseCoinEvent(eventId);
-    if (deleteError) {
-      console.error('Unable to delete event from Supabase:', deleteError);
-      setEventsError('Removed locally, but could not delete from Supabase.');
-    } else {
-      setEventsStatus('Event deleted.');
-    }
-  }, [coin.symbol, isOwner]);
-
-  const handleImportEvents = useCallback(async (incoming, strategy) => {
-    if (!isOwner) return;
-    setEventsError('');
-    setEventsStatus('');
-    const taggedIncoming = incoming.map((item) => ({ ...item, source: item.source || 'import' }));
-    let mergedResult = null;
-    setEvents((current) => {
-      if (strategy === 'replace') {
-        const next = sortEventsDesc(taggedIncoming);
-        mergedResult = { next, added: next.length, skipped: 0 };
-        saveCoinEvents(coin.symbol, next);
-        return next;
-      }
-      const merged = mergeCoinEvents(current, taggedIncoming);
-      mergedResult = { next: merged.events, added: merged.added, skipped: merged.skipped };
-      saveCoinEvents(coin.symbol, merged.events);
-      return merged.events;
-    });
-    setEventFilter('all');
-
-    const { error: syncError } = strategy === 'replace'
-      ? await replaceSupabaseCoinEvents(coin.symbol, mergedResult?.next || taggedIncoming, 'import')
-      : await upsertSupabaseCoinEvents(coin.symbol, mergedResult?.next || taggedIncoming, 'import');
-    if (syncError) {
-      console.error('Unable to sync imported events to Supabase:', syncError);
-      setEventsError('Imported locally, but could not sync to Supabase. Check the coin_events migration.');
-    } else {
-      const count = mergedResult?.added ?? taggedIncoming.length;
-      setEventsStatus(`Published ${count} event${count === 1 ? '' : 's'} to Supabase.`);
-    }
-  }, [coin.symbol, isOwner]);
-
-  const handleGenerateEvents = useCallback(async () => {
-    if (!isOwner) return;
-    if (!accessToken) {
-      setEventsError('Sign in as Owner to generate timelines with Gemini.');
-      return;
-    }
-    setIsGeneratingEvents(true);
-    setEventsError('');
-    setEventsStatus('');
-    try {
-      const { events: generated, model, articlesScanned } = await generateCoinEventsWithGemini({
-        coin,
-        metadata,
-        accessToken,
-      });
-      if (!generated.length) {
-        setEventsStatus(
-          `No major news found for ${coin.symbol} in the last 30 days${articlesScanned ? ` (${articlesScanned} articles scanned)` : ''}.`,
-        );
-        return;
-      }
-      const next = sortEventsDesc(generated);
-      setEvents(next);
-      saveCoinEvents(coin.symbol, next);
-      setEventFilter('all');
-      setSelectedEventId(null);
-      setHoveredEventId(null);
-
-      const { error: syncError } = await replaceSupabaseCoinEvents(coin.symbol, next, 'gemini');
-      if (syncError) {
-        console.error('Unable to save Gemini events to Supabase:', syncError);
-        setEventsError('Generated with Gemini and cached locally, but could not sync to Supabase. Run the coin_events migration first.');
-      } else {
-        setEventsStatus(
-          `Updated ${next.length} event${next.length === 1 ? '' : 's'} from last 30 days (${model}) and published for all visitors.`,
-        );
-      }
-    } catch (err) {
-      console.error('Unable to generate events with Gemini:', err);
-      setEventsError(err?.message || 'Unable to generate timeline with Gemini. Please try again.');
-    } finally {
-      setIsGeneratingEvents(false);
-    }
-  }, [accessToken, coin, isOwner, metadata]);
 
   const handleSelectEventFromChart = useCallback((eventId) => {
     setSelectedEventId(eventId);
@@ -490,6 +417,161 @@ export default function CoinDetailPage({
     () => new Map(kijunPoints.map((point) => [point.time, point.value])),
     [kijunPoints],
   );
+
+  const isBtcCoin = String(coin?.symbol || '').trim().toUpperCase() === 'BTC';
+  const enabledIndicators = useMemo(
+    () => indicators.filter((item) => item.enabled && !(item.kind === 'vsBtc' && isBtcCoin)),
+    [indicators, isBtcCoin],
+  );
+  const isVsBtcEnabled = !isBtcCoin && enabledIndicators.some((item) => item.kind === 'vsBtc');
+
+  useEffect(() => {
+    if (!isVsBtcEnabled) return undefined;
+    let cancelled = false;
+    loadBtcBenchmarkCandles(timeframe)
+      .then((rows) => {
+        if (!cancelled) setBtcCandles(rows);
+      })
+      .catch((err) => {
+        console.error('Unable to load BTC benchmark candles:', err);
+        if (!cancelled) setBtcCandles([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isVsBtcEnabled, timeframe]);
+
+  const activeOscillatorCount = useMemo(
+    () => enabledIndicators.filter((item) => item.group === 'oscillator').length,
+    [enabledIndicators],
+  );
+  const chartHeight = 600 + activeOscillatorCount * 150;
+
+  const computedIndicators = useMemo(() => {
+    if (!candles.length || !enabledIndicators.length) return [];
+    return enabledIndicators.map((ind) => {
+      if (ind.kind === 'ema') return { ind, data: computeEMA(candles, ind.period) };
+      if (ind.kind === 'sma') return { ind, data: computeSMA(candles, ind.period) };
+      if (ind.kind === 'bb') return { ind, data: computeBollingerBands(candles, ind.period, ind.stdDev) };
+      if (ind.kind === 'vwap') return { ind, data: computeVWAP(candles) };
+      if (ind.kind === 'supertrend') return { ind, data: computeSupertrend(candles, ind.period, ind.multiplier) };
+      if (ind.kind === 'ichimoku') return { ind, data: computeIchimoku(candles, ind.tenkan, ind.kijun, ind.senkouB) };
+      if (ind.kind === 'rsi') return { ind, data: computeRSI(candles, ind.period) };
+      if (ind.kind === 'macd') return { ind, data: computeMACD(candles, ind.fast, ind.slow, ind.signal) };
+      if (ind.kind === 'atr') return { ind, data: computeATR(candles, ind.period) };
+      if (ind.kind === 'stochRsi') return { ind, data: computeStochRSI(candles, ind.rsiPeriod, ind.stochPeriod, ind.kSmooth, ind.dSmooth) };
+      if (ind.kind === 'vsBtc') {
+        return {
+          ind,
+          data: (!isBtcCoin && btcCandles.length)
+            ? computeRelativePerformance(candles, btcCandles, { windowDays: null, isDaily: timeframeConfig.isDaily })
+            : null,
+        };
+      }
+      return { ind, data: [] };
+    });
+  }, [btcCandles, candles, enabledIndicators, isBtcCoin, timeframeConfig.isDaily]);
+
+  const indicatorReadoutMaps = useMemo(() => {
+    return computedIndicators.map(({ ind, data }) => {
+      if (ind.kind === 'ema' || ind.kind === 'sma' || ind.kind === 'vwap' || ind.kind === 'rsi' || ind.kind === 'atr') {
+        const tag = ind.period ? `${ind.label} ${ind.period}` : ind.label;
+        return {
+          id: ind.id,
+          label: tag,
+          color: ind.color,
+          kind: ind.kind,
+          map: new Map(data.map((p) => [p.time, p.value])),
+        };
+      }
+      if (ind.kind === 'supertrend') {
+        return {
+          id: ind.id,
+          label: `ST ${ind.period}`,
+          color: '#22c55e',
+          kind: ind.kind,
+          map: new Map(data.map((p) => [p.time, p.value])),
+        };
+      }
+      if (ind.kind === 'macd') {
+        return {
+          id: ind.id,
+          label: 'MACD',
+          color: '#3b82f6',
+          kind: ind.kind,
+          map: new Map(data.macd.map((p) => [p.time, p.value])),
+        };
+      }
+      if (ind.kind === 'stochRsi') {
+        return {
+          id: ind.id,
+          label: 'StochRSI %K',
+          color: '#3b82f6',
+          kind: ind.kind,
+          map: new Map(data.k.map((p) => [p.time, p.value])),
+        };
+      }
+      if (ind.kind === 'vsBtc' && data?.points?.length) {
+        return {
+          id: ind.id,
+          label: 'vs BTC',
+          color: ind.color,
+          kind: 'vsBtc',
+          map: new Map(data.points.map((p) => [p.time, p])),
+        };
+      }
+      return null;
+    }).filter(Boolean);
+  }, [computedIndicators]);
+
+  const updateIndicators = useCallback((updater) => {
+    setIndicators((current) => {
+      const next = typeof updater === 'function' ? updater(current) : updater;
+      saveIndicatorPrefs(next);
+      return next;
+    });
+  }, []);
+
+  const toggleIndicator = useCallback((id) => {
+    updateIndicators((current) => current.map((item) => (
+      item.id === id ? { ...item, enabled: !item.enabled } : item
+    )));
+  }, [updateIndicators]);
+
+  const updateIndicatorParam = useCallback((id, key, value) => {
+    updateIndicators((current) => current.map((item) => (
+      item.id === id ? { ...item, [key]: value } : item
+    )));
+  }, [updateIndicators]);
+
+  useEffect(() => {
+    if (!showIndicatorsMenu) return undefined;
+    const handleMouseDown = (event) => {
+      if (indicatorsMenuRef.current && !indicatorsMenuRef.current.contains(event.target)) {
+        setShowIndicatorsMenu(false);
+      }
+    };
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') setShowIndicatorsMenu(false);
+    };
+    document.addEventListener('mousedown', handleMouseDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleMouseDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showIndicatorsMenu]);
+
+  const filteredIndicators = useMemo(() => {
+    const base = isBtcCoin ? indicators.filter((item) => item.kind !== 'vsBtc') : indicators;
+    const q = indicatorSearch.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter((item) => (
+      item.label.toLowerCase().includes(q)
+      || item.kind.toLowerCase().includes(q)
+      || String(item.period || '').includes(q)
+    ));
+  }, [indicatorSearch, indicators, isBtcCoin]);
 
   const activeCandle = hoveredCandle || (candles.length ? candles[candles.length - 1] : null);
   const activeKijun = activeCandle ? kijunByTime.get(activeCandle.time) ?? null : null;
@@ -566,6 +648,7 @@ export default function CoinDetailPage({
       kijunSeriesRef.current = null;
       volumeSeriesRef.current = null;
       kijunLineRef.current = null;
+      indicatorSeriesRef.current = [];
       chartRef.current = null;
       chart.remove();
     };
@@ -616,8 +699,19 @@ export default function CoinDetailPage({
       chart.removeSeries(volumeSeriesRef.current);
       volumeSeriesRef.current = null;
     }
+    for (const extraSeries of indicatorSeriesRef.current) {
+      try {
+        chart.removeSeries(extraSeries);
+      } catch {
+        // Ignore if already removed with its pane
+      }
+    }
+    indicatorSeriesRef.current = [];
+    while (chart.panes().length > 1) {
+      chart.removePane(chart.panes().length - 1);
+    }
 
-    if (!candles.length) return;
+    if (!candles.length || chartType === 'tradingview') return;
 
     const colors = getThemeColors(theme);
     const refPrice = Number.isFinite(currentPrice) ? currentPrice : candles[candles.length - 1].close;
@@ -692,6 +786,194 @@ export default function CoinDetailPage({
 
     priceSeriesRef.current = priceSeries;
     volumeSeriesRef.current = volumeSeries;
+
+    const addedIndicatorSeries = [];
+    const registerSeries = (s) => {
+      if (s) addedIndicatorSeries.push(s);
+      return s;
+    };
+
+    const mainPane = chart.panes()[0];
+    if (mainPane) mainPane.setStretchFactor(1);
+
+    // Overlays (pane 0)
+    for (const { ind, data } of computedIndicators) {
+      if (ind.group !== 'overlay') continue;
+      if ((ind.kind === 'ema' || ind.kind === 'sma' || ind.kind === 'vwap') && data.length) {
+        const s = registerSeries(chart.addSeries(LineSeries, {
+          color: ind.color,
+          lineWidth: 1.5,
+          priceLineVisible: false,
+          lastValueVisible: false,
+          crosshairMarkerVisible: false,
+          priceFormat,
+        }));
+        s.setData(data);
+      } else if (ind.kind === 'bb' && data.middle?.length) {
+        const opts = {
+          priceLineVisible: false,
+          lastValueVisible: false,
+          crosshairMarkerVisible: false,
+          priceFormat,
+        };
+        const upperS = registerSeries(chart.addSeries(LineSeries, { ...opts, color: ind.color, lineWidth: 1, lineStyle: LineStyle.Dashed }));
+        const midS = registerSeries(chart.addSeries(LineSeries, { ...opts, color: ind.color, lineWidth: 1 }));
+        const lowerS = registerSeries(chart.addSeries(LineSeries, { ...opts, color: ind.color, lineWidth: 1, lineStyle: LineStyle.Dashed }));
+        upperS.setData(data.upper);
+        midS.setData(data.middle);
+        lowerS.setData(data.lower);
+      } else if (ind.kind === 'supertrend' && data.length) {
+        const s = registerSeries(chart.addSeries(LineSeries, {
+          color: colors.up,
+          lineWidth: 2,
+          priceLineVisible: false,
+          lastValueVisible: false,
+          crosshairMarkerVisible: false,
+          priceFormat,
+        }));
+        s.setData(data.map((p) => ({
+          time: p.time,
+          value: p.value,
+          color: p.direction === 1 ? colors.up : colors.down,
+        })));
+      } else if (ind.kind === 'ichimoku') {
+        const opts = {
+          priceLineVisible: false,
+          lastValueVisible: false,
+          crosshairMarkerVisible: false,
+          priceFormat,
+        };
+        if (data.tenkan?.length) registerSeries(chart.addSeries(LineSeries, { ...opts, color: '#38bdf8', lineWidth: 1 })).setData(data.tenkan);
+        if (data.kijun?.length) registerSeries(chart.addSeries(LineSeries, { ...opts, color: '#f59e0b', lineWidth: 1 })).setData(data.kijun);
+        if (data.senkouA?.length) registerSeries(chart.addSeries(LineSeries, { ...opts, color: colors.up, lineWidth: 1, lineStyle: LineStyle.Dashed })).setData(data.senkouA);
+        if (data.senkouB?.length) registerSeries(chart.addSeries(LineSeries, { ...opts, color: colors.down, lineWidth: 1, lineStyle: LineStyle.Dashed })).setData(data.senkouB);
+      }
+    }
+
+    // Oscillators (dedicated sub-panes)
+    for (const { ind, data } of computedIndicators) {
+      if (ind.group !== 'oscillator') continue;
+      if (ind.kind === 'rsi' && data.length) {
+        const pane = chart.addPane();
+        pane.setStretchFactor(0.28);
+        const s = registerSeries(pane.addSeries(LineSeries, {
+          color: ind.color,
+          lineWidth: 1.5,
+          priceLineVisible: false,
+          lastValueVisible: true,
+          title: `RSI ${ind.period}`,
+        }));
+        s.setData(data);
+        s.createPriceLine({ price: 70, color: 'rgba(242, 139, 130, 0.55)', lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: false });
+        s.createPriceLine({ price: 30, color: 'rgba(109, 213, 140, 0.55)', lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: false });
+      } else if (ind.kind === 'macd' && data.macd?.length) {
+        const pane = chart.addPane();
+        pane.setStretchFactor(0.3);
+        const hist = registerSeries(pane.addSeries(HistogramSeries, {
+          priceLineVisible: false,
+          lastValueVisible: false,
+        }));
+        hist.setData(data.histogram.map((p) => ({
+          time: p.time,
+          value: p.value,
+          color: p.value >= 0 ? colors.volUp : colors.volDown,
+        })));
+        const macdS = registerSeries(pane.addSeries(LineSeries, {
+          color: '#3b82f6',
+          lineWidth: 1.5,
+          priceLineVisible: false,
+          lastValueVisible: true,
+          title: 'MACD',
+        }));
+        macdS.setData(data.macd);
+        const sigS = registerSeries(pane.addSeries(LineSeries, {
+          color: '#f59e0b',
+          lineWidth: 1.5,
+          priceLineVisible: false,
+          lastValueVisible: true,
+          title: 'Signal',
+        }));
+        sigS.setData(data.signal);
+      } else if (ind.kind === 'atr' && data.length) {
+        const pane = chart.addPane();
+        pane.setStretchFactor(0.26);
+        const s = registerSeries(pane.addSeries(LineSeries, {
+          color: ind.color,
+          lineWidth: 1.5,
+          priceLineVisible: false,
+          lastValueVisible: true,
+          priceFormat,
+          title: `ATR ${ind.period}`,
+        }));
+        s.setData(data);
+      } else if (ind.kind === 'stochRsi' && data.k?.length) {
+        const pane = chart.addPane();
+        pane.setStretchFactor(0.28);
+        const kS = registerSeries(pane.addSeries(LineSeries, {
+          color: '#3b82f6',
+          lineWidth: 1.5,
+          priceLineVisible: false,
+          lastValueVisible: true,
+          title: '%K',
+        }));
+        kS.setData(data.k);
+        const dS = registerSeries(pane.addSeries(LineSeries, {
+          color: '#f59e0b',
+          lineWidth: 1.5,
+          priceLineVisible: false,
+          lastValueVisible: true,
+          title: '%D',
+        }));
+        dS.setData(data.d);
+        kS.createPriceLine({ price: 80, color: 'rgba(242, 139, 130, 0.55)', lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: false });
+        kS.createPriceLine({ price: 20, color: 'rgba(109, 213, 140, 0.55)', lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: false });
+      } else if (ind.kind === 'vsBtc' && data?.coinSeries?.length && data?.btcSeries?.length) {
+        const pane = chart.addPane();
+        pane.setStretchFactor(0.32);
+        const pctFormat = {
+          type: 'custom',
+          minMove: 0.01,
+          formatter: (v) => (Number.isFinite(v) ? `${v > 0 ? '+' : ''}${v.toFixed(1)}%` : '0%'),
+        };
+        const btcS = registerSeries(pane.addSeries(LineSeries, {
+          color: colors.text,
+          lineWidth: 1.5,
+          lineStyle: LineStyle.Dashed,
+          priceLineVisible: false,
+          lastValueVisible: true,
+          crosshairMarkerVisible: true,
+          priceFormat: pctFormat,
+          title: 'BTC',
+        }));
+        btcS.setData(data.btcSeries);
+        btcS.createPriceLine({
+          price: 0,
+          color: theme === 'dark' ? 'rgba(154, 160, 166, 0.4)' : 'rgba(107, 114, 128, 0.35)',
+          lineWidth: 1,
+          lineStyle: LineStyle.Dashed,
+          axisLabelVisible: false,
+        });
+        const coinS = registerSeries(pane.addSeries(LineSeries, {
+          color: colors.kijun,
+          lineWidth: 2,
+          priceLineVisible: false,
+          lastValueVisible: true,
+          crosshairMarkerVisible: true,
+          priceFormat: pctFormat,
+          title: coin.symbol,
+        }));
+        coinS.setData(data.coinSeries);
+      }
+    }
+
+    indicatorSeriesRef.current = addedIndicatorSeries;
+    if (chartHostRef.current) {
+      chart.applyOptions({
+        width: Math.max(200, chartHostRef.current.clientWidth || 640),
+        height: chartHeight,
+      });
+    }
+
     if (preserveRangeRef.current) {
       chart.timeScale().setVisibleLogicalRange(preserveRangeRef.current);
       preserveRangeRef.current = null;
@@ -700,7 +982,7 @@ export default function CoinDetailPage({
       shouldFitRef.current = false;
     }
     setChartRevision((n) => n + 1);
-  }, [candles, chartType, theme, kijunValue, isWindowPositive, showKijun, kijunPoints, timeframeConfig.isDaily]);
+  }, [candles, chartHeight, chartType, computedIndicators, theme, kijunValue, isWindowPositive, showKijun, kijunPoints, timeframeConfig.isDaily]);
 
   return (
     <div className="coin-detail-view">
@@ -711,10 +993,10 @@ export default function CoinDetailPage({
             <div>
               <div className="coin-detail-title-row">
                 <h1>{coin.name} <span>{coin.symbol}</span></h1>
-                {kijunSignal?.status === 'yes' && (
+                {!isStablecoinMarket(coin) && kijunSignal?.status === 'yes' && (
                   <span className="detail-badge detail-badge-green"><Check size={12} /> KJ Today</span>
                 )}
-                {kijunSignal?.aboveKijun === true && (
+                {!isStablecoinMarket(coin) && kijunSignal?.aboveKijun === true && (
                   <span className="detail-badge detail-badge-green"><ArrowUpRight size={12} /> Above KJ</span>
                 )}
               </div>
@@ -787,6 +1069,15 @@ export default function CoinDetailPage({
 
       <section className="stats-grid coin-detail-stats" aria-label="Coin summary">
         <article className="stat-card">
+          <div className="stat-top"><span className="stat-label">MARKET CAP</span></div>
+          <div className="stat-value">{Number.isFinite(marketCap) ? formatCompact(marketCap) : '—'}</div>
+          <div className="stat-foot">
+            <span className="stat-foot-dot" />
+            {coin.market_cap_rank ? `Rank #${coin.market_cap_rank} · Live market cap` : 'Live market cap'}
+          </div>
+        </article>
+
+        <article className="stat-card">
           <div className="stat-top"><span className="stat-label">CURRENT PRICE</span></div>
           <div className="stat-value">{Number.isFinite(currentPrice) ? formatPrice(currentPrice) : '—'}</div>
           <div className="stat-foot">
@@ -794,51 +1085,28 @@ export default function CoinDetailPage({
           </div>
         </article>
 
-        <article className="stat-card">
-          <div className="stat-top"><span className="stat-label">{timeframeConfig.label} CHANGE</span></div>
-          <div className={`stat-value ${windowStats.change === null ? '' : isWindowPositive ? 'stat-value-green' : 'stat-value-red'}`}>
-            {windowStats.change !== null ? formatPercent(windowStats.change) : '—'}
-          </div>
-          <div className="stat-foot">
-            <span className={`stat-foot-dot ${isWindowPositive ? 'dot-green' : 'dot-red'}`} />
-            {timeframeConfig.id === '1d'
-              ? 'All daily history'
-              : timeframeConfig.isWeekly
-                ? 'All weekly history'
-                : timeframeConfig.isMonthly
-                  ? 'All monthly history'
-                  : `${timeframeConfig.label} candles`}
-          </div>
-        </article>
+        {(() => {
+          const change24h = Number.isFinite(ticker?.change) ? ticker.change : null;
+          const is24hPositive = (change24h ?? 0) >= 0;
+          return (
+            <article className="stat-card">
+              <div className="stat-top"><span className="stat-label">24H CHANGE</span></div>
+              <div className={`stat-value ${change24h === null ? '' : is24hPositive ? 'stat-value-green' : 'stat-value-red'}`}>
+                {change24h !== null ? formatPercent(change24h) : '—'}
+              </div>
+              <div className="stat-foot">
+                <span className={`stat-foot-dot ${change24h === null ? '' : is24hPositive ? 'dot-green' : 'dot-red'}`} />
+                24h price change
+              </div>
+            </article>
+          );
+        })()}
 
         <article className="stat-card">
           <div className="stat-top"><span className="stat-label">24H VOLUME</span></div>
-          <div className="stat-value">{ticker ? formatCompact(ticker.volume) : '—'}</div>
+          <div className="stat-value">{ticker && Number.isFinite(ticker.volume) ? formatCompact(ticker.volume) : '—'}</div>
           <div className="stat-foot">
             <span className="stat-foot-dot" /> Quote volume (24h)
-          </div>
-        </article>
-
-        <article className="stat-card">
-          <div className="stat-top">
-            <span className="stat-label">{kijunValue !== null ? 'KIJUN 26 (1D)' : `${timeframeConfig.label} HIGH / LOW`}</span>
-          </div>
-          <div className="stat-value stat-time">
-            {kijunValue !== null
-              ? formatPrice(kijunValue)
-              : windowStats.high !== null
-                ? `${formatPrice(windowStats.high)}`
-                : '—'}
-          </div>
-          <div className="stat-foot">
-            <span className={`stat-foot-dot ${kijunValue !== null && kijunSignal?.aboveKijun ? 'dot-green' : ''}`} />
-            {kijunValue !== null
-              ? kijunSignal?.aboveKijun
-                ? 'Close 1D above Kijun'
-                : 'Close 1D at/below Kijun'
-              : windowStats.low !== null
-                ? `Low: ${formatPrice(windowStats.low)}`
-                : 'No data'}
           </div>
         </article>
       </section>
@@ -895,24 +1163,133 @@ export default function CoinDetailPage({
               >
                 <BarChart3 size={14} /> Candles
               </button>
+              <button
+                type="button"
+                className={`chart-type-button ${chartType === 'tradingview' ? 'is-active' : ''}`}
+                onClick={() => setChartType('tradingview')}
+                title="Switch to full TradingView widget (100+ indicators & drawing tools)"
+              >
+                TradingView
+              </button>
             </div>
-            <button
-              type="button"
-              className={`chart-indicator-toggle ${showKijun ? 'is-active' : ''}`}
-              aria-pressed={showKijun}
-              onClick={() => setShowKijun((current) => !current)}
-            >
-              KJ 26
-            </button>
-            <button
-              type="button"
-              className={`chart-indicator-toggle ${showEvents ? 'is-active' : ''}`}
-              aria-pressed={showEvents}
-              onClick={handleToggleEvents}
-              title={showEvents ? 'Hide project events on chart' : 'Show project events on chart'}
-            >
-              Events{events.length > 0 ? ` (${visibleEvents.length})` : ''}
-            </button>
+            {chartType !== 'tradingview' && (
+              <>
+                <button
+                  type="button"
+                  className={`chart-indicator-toggle ${showKijun ? 'is-active' : ''}`}
+                  aria-pressed={showKijun}
+                  onClick={() => setShowKijun((current) => !current)}
+                >
+                  KJ 26
+                </button>
+                <div className="indicators-menu-wrap" ref={indicatorsMenuRef}>
+                  <button
+                    type="button"
+                    className={`chart-indicator-toggle ${showIndicatorsMenu || enabledIndicators.length > 0 ? 'is-active' : ''}`}
+                    aria-expanded={showIndicatorsMenu}
+                    aria-haspopup="dialog"
+                    onClick={() => setShowIndicatorsMenu((current) => !current)}
+                  >
+                    <SlidersHorizontal size={13} />
+                    <span>Indicators{enabledIndicators.length > 0 ? ` (${enabledIndicators.length})` : ''}</span>
+                  </button>
+                  {showIndicatorsMenu && (
+                    <div className="indicators-popover" role="dialog" aria-label="Chart indicators">
+                      <div className="indicators-popover-header">
+                        <strong>Indicators</strong>
+                        <button
+                          type="button"
+                          className="indicators-close-btn"
+                          aria-label="Close indicators menu"
+                          onClick={() => setShowIndicatorsMenu(false)}
+                        >
+                          <X size={14} />
+                        </button>
+                      </div>
+                      <input
+                        type="search"
+                        className="indicators-search"
+                        placeholder="Search indicators..."
+                        value={indicatorSearch}
+                        onChange={(e) => setIndicatorSearch(e.target.value)}
+                      />
+                      <div className="indicators-list">
+                        {['overlay', 'oscillator'].map((groupName) => {
+                          const items = filteredIndicators.filter((item) => item.group === groupName);
+                          if (!items.length) return null;
+                          return (
+                            <div key={groupName} className="indicators-group">
+                              <div className="indicators-group-label">
+                                {groupName === 'overlay' ? 'Overlays' : 'Oscillators (Sub-panes)'}
+                              </div>
+                              {items.map((item) => (
+                                <div key={item.id} className="indicator-row">
+                                  <label className="indicator-check">
+                                    <input
+                                      type="checkbox"
+                                      checked={item.enabled}
+                                      onChange={() => toggleIndicator(item.id)}
+                                    />
+                                    {item.color && (
+                                      <span className="indicator-dot" style={{ backgroundColor: item.color }} />
+                                    )}
+                                    <span>{item.label}</span>
+                                  </label>
+                                  {'period' in item && (
+                                    <input
+                                      type="number"
+                                      min="2"
+                                      max="500"
+                                      className="indicator-period-input"
+                                      aria-label={`${item.label} period`}
+                                      value={item.period}
+                                      onChange={(e) => updateIndicatorParam(item.id, 'period', Number(e.target.value) || item.period)}
+                                    />
+                                  )}
+                                  {item.kind === 'macd' && (
+                                    <span className="indicator-meta-tag">{item.fast},{item.slow},{item.signal}</span>
+                                  )}
+                                  {item.kind === 'ichimoku' && (
+                                    <span className="indicator-meta-tag">{item.tenkan},{item.kijun},{item.senkouB}</span>
+                                  )}
+                                  {item.kind === 'stochRsi' && (
+                                    <span className="indicator-meta-tag">{item.rsiPeriod},{item.stochPeriod}</span>
+                                  )}
+                                  {item.kind === 'vsBtc' && (
+                                    <span className="indicator-meta-tag">%</span>
+                                  )}
+                                </div>
+                              ))}
+                            </div>
+                          );
+                        })}
+                        {!filteredIndicators.length && (
+                          <div className="indicators-empty">No indicators match “{indicatorSearch}”.</div>
+                        )}
+                      </div>
+                      <div className="indicators-footer">
+                        <button
+                          type="button"
+                          className="indicators-footer-btn"
+                          onClick={() => updateIndicators(DEFAULT_INDICATORS.map((d) => ({ ...d })))}
+                        >
+                          Reset / Clear all
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className={`chart-indicator-toggle ${showEvents ? 'is-active' : ''}`}
+                  aria-pressed={showEvents}
+                  onClick={handleToggleEvents}
+                  title={showEvents ? 'Hide project events on chart' : 'Show project events on chart'}
+                >
+                  Events{events.length > 0 ? ` (${visibleEvents.length})` : ''}
+                </button>
+              </>
+            )}
           </div>
 
           <div className="timeframe-group" role="group" aria-label="Candle interval">
@@ -928,43 +1305,87 @@ export default function CoinDetailPage({
             ))}
           </div>
 
-          <button
-            type="button"
-            className={`icon-button refresh-button ${isLoading ? 'is-spinning' : ''}`}
-            title="Refresh chart"
-            aria-label="Refresh chart"
-            onClick={() => loadCandles(timeframe)}
-            disabled={isLoading}
-          >
-            <RefreshCw size={16} />
-          </button>
-        </div>
-
-        <div className="chart-ohlc-strip" aria-live="polite">
-          {activeCandle ? (
-            <>
-              <span className="ohlc-time">{formatCandleTime(activeCandle.time, timeframeConfig.isDaily)}</span>
-              <span>O <strong>{formatPrice(activeCandle.open)}</strong></span>
-              <span>H <strong>{formatPrice(activeCandle.high)}</strong></span>
-              <span>L <strong>{formatPrice(activeCandle.low)}</strong></span>
-              <span>C <strong>{formatPrice(activeCandle.close)}</strong></span>
-              <span>V <strong>{formatCompact(activeCandle.volume)}</strong></span>
-              {activeKijun !== null && (
-                <span className="ohlc-kijun">KJ 26 <strong>{formatPrice(activeKijun)}</strong></span>
-              )}
-              {activeCandleChange !== null && (
-                <span className={activeCandleChange >= 0 ? 'ohlc-pos' : 'ohlc-neg'}>
-                  {formatPercent(activeCandleChange)}
-                </span>
-              )}
-            </>
-          ) : (
-            <span className="muted-value">Hover the chart to inspect OHLCV values.</span>
+          {chartType !== 'tradingview' && (
+            <button
+              type="button"
+              className={`icon-button refresh-button ${isLoading ? 'is-spinning' : ''}`}
+              title="Refresh chart"
+              aria-label="Refresh chart"
+              onClick={() => loadCandles(timeframe)}
+              disabled={isLoading}
+            >
+              <RefreshCw size={16} />
+            </button>
           )}
         </div>
 
-        <div className="coin-chart-stage">
-          <div ref={chartHostRef} className="chart-lwc-host" />
+        {chartType !== 'tradingview' && (
+          <div className="chart-ohlc-strip" aria-live="polite">
+            {activeCandle ? (
+              <>
+                <span className="ohlc-time">{formatCandleTime(activeCandle.time, timeframeConfig.isDaily)}</span>
+                <span>O <strong>{formatPrice(activeCandle.open)}</strong></span>
+                <span>H <strong>{formatPrice(activeCandle.high)}</strong></span>
+                <span>L <strong>{formatPrice(activeCandle.low)}</strong></span>
+                <span>C <strong>{formatPrice(activeCandle.close)}</strong></span>
+                <span>V <strong>{formatCompact(activeCandle.volume)}</strong></span>
+                {activeKijun !== null && (
+                  <span className="ohlc-kijun">KJ 26 <strong>{formatPrice(activeKijun)}</strong></span>
+                )}
+                {indicatorReadoutMaps.map((entry) => {
+                  const val = entry.map.get(activeCandle.time);
+                  if (entry.kind === 'vsBtc') {
+                    if (!val) return null;
+                    return (
+                      <React.Fragment key={entry.id}>
+                        <span style={{ color: theme === 'dark' ? '#8AB4F8' : '#163A4A' }}>
+                          {coin.symbol} <strong>{formatPercent(val.coinPct)}</strong>
+                        </span>
+                        <span className="muted-value">
+                          BTC <strong>{formatPercent(val.btcPct)}</strong>
+                        </span>
+                        <span className={val.spreadPct >= 0 ? 'ohlc-pos' : 'ohlc-neg'}>
+                          vs BTC <strong>{formatPercent(val.spreadPct)}</strong>
+                        </span>
+                      </React.Fragment>
+                    );
+                  }
+                  if (!Number.isFinite(val)) return null;
+                  const formatted = (entry.kind === 'rsi' || entry.kind === 'stochRsi')
+                    ? val.toFixed(1)
+                    : (entry.kind === 'macd' ? val.toFixed(4) : formatPrice(val));
+                  return (
+                    <span key={entry.id} style={{ color: entry.color }}>
+                      {entry.label} <strong>{formatted}</strong>
+                    </span>
+                  );
+                })}
+                {activeCandleChange !== null && (
+                  <span className={activeCandleChange >= 0 ? 'ohlc-pos' : 'ohlc-neg'}>
+                    {formatPercent(activeCandleChange)}
+                  </span>
+                )}
+              </>
+            ) : (
+              <span className="muted-value">Hover the chart to inspect OHLCV values.</span>
+            )}
+          </div>
+        )}
+
+        {chartType === 'tradingview' && (
+          <TradingViewWidget coin={coin} theme={theme} timeframe={timeframe} />
+        )}
+
+        <div
+          className="coin-chart-stage"
+          hidden={chartType === 'tradingview'}
+          style={{ height: `${chartHeight}px`, minHeight: `${chartHeight}px` }}
+        >
+          <div
+            ref={chartHostRef}
+            className="chart-lwc-host"
+            style={{ height: `${chartHeight}px` }}
+          />
           {showEvents && !isLoading && !error && candles.length > 0 && visibleEvents.length > 0 && (
             <CoinEventsOverlay
               chartRef={chartRef}
@@ -997,37 +1418,41 @@ export default function CoinDetailPage({
         </div>
 
         <div className="table-footer">
-          <span>
-            {candles.length} candles
-            {windowStats.firstTime ? ` · Since ${new Date(windowStats.firstTime * 1000).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}` : ''}
-            {isLoadingOlder ? ' · Loading older…' : hasMoreOlder ? ' · Scroll left for older' : ' · All history loaded'}
-          </span>
-          <span className="footer-source">
-            <span className="status-dot" /> Data source <strong>{coin.exchange}</strong>
-          </span>
+          {chartType === 'tradingview' ? (
+            <>
+              <span>Full TradingView chart with 100+ indicators & drawing tools · Switch to Candles/Line for Event Pins.</span>
+              <span className="footer-source">
+                <span className="status-dot" /> Powered by <strong>TradingView</strong>
+              </span>
+            </>
+          ) : (
+            <>
+              <span>
+                {candles.length} candles
+                {windowStats.firstTime ? ` · Since ${new Date(windowStats.firstTime * 1000).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}` : ''}
+                {isLoadingOlder ? ' · Loading older…' : hasMoreOlder ? ' · Scroll left for older' : ' · All history loaded'}
+              </span>
+              <span className="footer-source">
+                <span className="status-dot" /> Data source <strong>{coin.exchange}</strong>
+              </span>
+            </>
+          )}
         </div>
       </section>
 
       <CoinTimelineSection
         coin={coin}
-        metadata={metadata}
         candles={candles}
         events={events}
-        isOwner={isOwner}
         isLoadingEvents={isLoadingEvents}
-        isGeneratingEvents={isGeneratingEvents}
         eventsError={eventsError}
-        eventsStatus={eventsStatus}
         activeFilter={eventFilter}
         onFilterChange={setEventFilter}
         selectedEventId={selectedEventId}
         hoveredEventId={hoveredEventId}
         onSelectEvent={handleSelectEventFromTimeline}
         onHoverEvent={setHoveredEventId}
-        onSaveEvent={handleSaveEvent}
-        onDeleteEvent={handleDeleteEvent}
-        onImportEvents={handleImportEvents}
-        onGenerateEvents={handleGenerateEvents}
+        onRefreshEvents={() => loadTreeNews(true)}
         focusScrollNonce={focusScrollNonce}
       />
       </div>
@@ -1047,6 +1472,51 @@ export default function CoinDetailPage({
           />
         </div>
       )}
+
+      {(() => {
+        const totalLikes = Number(coinVote?.likes) || 0;
+        const totalDislikes = Number(coinVote?.dislikes) || 0;
+        const totalScore = getCoinVoteScore(coinVote);
+        const today = getTodayVoteCounts(coinVote);
+        const canVote = Boolean(isOwner && onVoteCoin && !isSavingVote);
+        const scoreTooltip = `Today: ${today.score > 0 ? `+${today.score}` : today.score} · Total Wishlist Score: ${totalScore > 0 ? `+${totalScore}` : totalScore} (${totalLikes} like / ${totalDislikes} dislike)`;
+        return (
+          <aside className="coin-vote-dock" aria-label="Coin wishlist voting">
+            <button
+              type="button"
+              className={`coin-vote-btn is-like ${today.likes > 0 ? 'is-voted-today' : ''}`}
+              disabled={!canVote}
+              onClick={() => onVoteCoin?.(coin, 'like')}
+              title={isOwner ? (today.likes > 0 ? "Click again to undo today's like" : 'Like today (+1)') : 'Owner only'}
+              aria-label={`Like ${coin.symbol} today (${today.likes})`}
+              aria-pressed={today.likes > 0}
+            >
+              <ThumbsUp size={17} />
+              <span className="coin-vote-count">{today.likes}</span>
+            </button>
+
+            <span
+              className={`coin-vote-score ${today.score > 0 ? 'is-positive' : today.score < 0 ? 'is-negative' : 'is-neutral'}`}
+              title={scoreTooltip}
+            >
+              {today.score > 0 ? `+${today.score}` : today.score}
+            </span>
+
+            <button
+              type="button"
+              className={`coin-vote-btn is-dislike ${today.dislikes > 0 ? 'is-voted-today' : ''}`}
+              disabled={!canVote}
+              onClick={() => onVoteCoin?.(coin, 'dislike')}
+              title={isOwner ? (today.dislikes > 0 ? "Click again to undo today's dislike" : 'Dislike today (+1)') : 'Owner only'}
+              aria-label={`Dislike ${coin.symbol} today (${today.dislikes})`}
+              aria-pressed={today.dislikes > 0}
+            >
+              <ThumbsDown size={17} />
+              <span className="coin-vote-count">{today.dislikes}</span>
+            </button>
+          </aside>
+        );
+      })()}
     </div>
   );
 }

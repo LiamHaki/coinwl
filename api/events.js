@@ -1,41 +1,20 @@
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
-const GOOGLE_NEWS_RSS_BASE = 'https://news.google.com/rss/search';
+const TREE_NEWS_API_URL = 'https://news.treeofalpha.com/api/news?limit=2000';
+const TREE_NEWS_CACHE_TTL_MS = 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const LOOKBACK_DAYS = 30;
-const MAX_RSS_ARTICLES = 30;
+const MAX_TREE_ARTICLES = 35;
 
 const NOISE_TITLE_RE = /\b(price prediction|price forecast|technical analysis|chart analysis|top(s)? (crypto )?(gainers?|losers?)|short liquidations?|long liquidations?|liquidation wave|why .* is (up|down) today|best crypto to buy|top \d+ (coins|cryptos|altcoins)|should you buy|is it time to buy)\b/i;
 
-const REPUTABLE_SOURCES = new Set([
-  'coindesk',
-  'the block',
-  'blockworks',
-  'decrypt',
-  'cointelegraph',
-  'bloomberg',
-  'reuters',
-  'dl news',
-  'the defiant',
-  'cnbc',
-  'wsj',
-  'financial times',
-  'binance',
-  'coinbase',
-  'kraken',
-  'fortune',
-  'forbes',
-  'yahoo finance',
-  'unchained',
-  'messari',
-]);
+const treeNewsCache = {
+  fetchedAt: 0,
+  items: [],
+};
 
-function isReputableSource(sourceName) {
-  const lower = String(sourceName || '').toLowerCase();
-  for (const name of REPUTABLE_SOURCES) {
-    if (lower.includes(name)) return true;
-  }
-  return false;
+function escapeRegex(value) {
+  return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function extractJsonArrayText(rawText) {
@@ -48,105 +27,185 @@ function extractJsonArrayText(rawText) {
   return candidate.slice(start, end + 1);
 }
 
-function decodeXmlEntities(str) {
-  return String(str || '')
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
-    .replace(/&amp;/g, '&')
-    .replace(/&apos;/g, "'")
-    .replace(/&#39;/g, "'")
-    .replace(/&quot;/g, '"')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)))
-    .trim();
+export function normalizeSymbol(rawSymbol) {
+  const upper = String(rawSymbol || '').trim().toUpperCase();
+  if (/^K[A-Z]{2,}$/.test(upper)) return upper.slice(1);
+  if (/^1000[A-Z0-9]+$/.test(upper)) return upper.slice(4);
+  return upper;
 }
 
-function parseGoogleNewsRss(xmlText, days = LOOKBACK_DAYS) {
-  const nowMs = Date.now();
-  const minMs = nowMs - days * DAY_MS;
-  const maxMs = nowMs + DAY_MS;
-  const seenPrefixes = new Set();
-  const articles = [];
+export function extractTreeNewsText(item) {
+  if (!item || typeof item !== 'object') return '';
+  const en = typeof item.en === 'string' ? item.en.trim() : '';
+  const title = typeof item.title === 'string' ? item.title.trim() : '';
+  const body = typeof item.body === 'string' ? item.body.trim() : '';
 
-  for (const match of String(xmlText || '').matchAll(/<item>([\s\S]*?)<\/item>/g)) {
-    const block = match[1];
-    const rawTitle = (block.match(/<title>([\s\S]*?)<\/title>/) || [])[1];
-    const rawPubDate = (block.match(/<pubDate>([\s\S]*?)<\/pubDate>/) || [])[1];
-    const rawLink = (block.match(/<link>([\s\S]*?)<\/link>/) || [])[1];
-    const rawSource = (block.match(/<source[^>]*>([\s\S]*?)<\/source>/) || [])[1];
-
-    const title = decodeXmlEntities(rawTitle);
-    const pubDate = decodeXmlEntities(rawPubDate);
-    const url = decodeXmlEntities(rawLink);
-    const source = decodeXmlEntities(rawSource);
-    const publishedMs = Date.parse(pubDate);
-
-    if (!title || !Number.isFinite(publishedMs)) continue;
-    if (publishedMs < minMs || publishedMs > maxMs) continue;
-
-    // Strip trailing " - Source" from Google News title for better dedupe
-    const cleanTitle = source && title.endsWith(` - ${source}`)
-      ? title.slice(0, -(` - ${source}`.length)).trim()
-      : title;
-    if (NOISE_TITLE_RE.test(cleanTitle)) continue;
-
-    const prefixKey = cleanTitle.toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 45);
-    if (!prefixKey || seenPrefixes.has(prefixKey)) continue;
-    seenPrefixes.add(prefixKey);
-
-    articles.push({
-      title: cleanTitle,
-      source: source || 'News',
-      reputable: isReputableSource(source),
-      url: /^https?:\/\//i.test(url) ? url : '',
-      publishedMs,
-      publishedIso: new Date(publishedMs).toISOString(),
-    });
+  let combined = en || title;
+  if (body && (!combined || !combined.includes(body))) {
+    combined = combined ? `${combined} — ${body}` : body;
   }
 
-  return articles
-    .sort((left, right) => {
-      if (left.reputable !== right.reputable) return left.reputable ? -1 : 1;
-      return right.publishedMs - left.publishedMs;
-    })
-    .slice(0, MAX_RSS_ARTICLES)
+  const collapsed = combined.replace(/\s+/g, ' ').trim();
+  if (collapsed.length > 550) {
+    return `${collapsed.slice(0, 547).trimEnd()}...`;
+  }
+  return collapsed;
+}
+
+export function normalizeTreeNewsUrl(rawUrl) {
+  const cleaned = String(rawUrl || '').trim().replace(/#+$/, '');
+  if (!/^https?:\/\//i.test(cleaned)) return '';
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+    return '';
+  } catch {
+    return '';
+  }
+}
+
+function compareCandidatePriority(left, right) {
+  if (left.isPrimary !== right.isPrimary) return left.isPrimary ? -1 : 1;
+  if (left.importance !== right.importance) return right.importance - left.importance;
+  return right.publishedMs - left.publishedMs;
+}
+
+function formatSourceLabel(item) {
+  const sourceRaw = String(item?.source || '').trim();
+  const sourceName = String(item?.sourceName || '').trim();
+  if (sourceName && sourceRaw && sourceName.toLowerCase() !== sourceRaw.toLowerCase()) {
+    return `${sourceName} (${sourceRaw})`;
+  }
+  return sourceName || sourceRaw || 'Tree News';
+}
+
+export function filterTreeNewsForCoin(items, { symbol, name, days = LOOKBACK_DAYS, nowMs = Date.now() } = {}) {
+  if (!Array.isArray(items) || !items.length) return [];
+
+  const targetSymbol = normalizeSymbol(symbol);
+  if (!targetSymbol) return [];
+
+  const cleanName = String(name || '').trim();
+  const minMs = nowMs - days * DAY_MS;
+  const maxMs = nowMs + DAY_MS;
+
+  const nameRe = cleanName.length >= 3 ? new RegExp(`\\b${escapeRegex(cleanName)}\\b`, 'i') : null;
+  const cashtagRe = new RegExp(`\\$${escapeRegex(targetSymbol)}\\b`, 'i');
+  const symbolRe = targetSymbol.length >= 3 ? new RegExp(`\\b${escapeRegex(targetSymbol)}\\b`, 'i') : null;
+  const explicitBnbRe = /\bBNB\b/i;
+
+  const byPrefix = new Map();
+
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    if (item.repeatOf) continue;
+
+    const publishedMs = Number(item.time);
+    if (!Number.isFinite(publishedMs) || publishedMs < minMs || publishedMs > maxMs) continue;
+
+    const text = extractTreeNewsText(item);
+    if (!text) continue;
+
+    const contentWithoutAuthor = text.replace(/^[^:]{1,60}\(@[^)]+\):\s*/, '').trim();
+    if (contentWithoutAuthor.length < 20) continue;
+
+    if (NOISE_TITLE_RE.test(text)) continue;
+
+    const sourceRaw = String(item.source || '').trim();
+    const isExchangeSource = sourceRaw === 'Binance EN' || sourceRaw === 'Exchanges';
+    const suggestions = Array.isArray(item.suggestions) ? item.suggestions : [];
+    const symbols = Array.isArray(item.symbols) ? item.symbols : [];
+
+    let suggestionMatchIdx = -1;
+    for (let i = 0; i < suggestions.length; i += 1) {
+      const s = suggestions[i];
+      const coin = String(s?.coin || '').trim().toUpperCase();
+      if (coin !== targetSymbol) continue;
+
+      // Avoid matching BNB on Binance exchange announcements for other tokens
+      if (targetSymbol === 'BNB' && isExchangeSource && !explicitBnbRe.test(text)) {
+        const foundTerms = Array.isArray(s?.found) ? s.found : [];
+        const onlyBinanceKeyword = foundTerms.length > 0
+          && foundTerms.every((term) => String(term || '').trim().toLowerCase() === 'binance');
+        const hasOtherCoin = suggestions.some(
+          (other) => String(other?.coin || '').trim().toUpperCase() !== 'BNB',
+        );
+        if (onlyBinanceKeyword && hasOtherCoin) continue;
+      }
+
+      suggestionMatchIdx = i;
+      break;
+    }
+
+    const symbolsMatch = symbols.some((sym) => {
+      const upper = String(sym || '').trim().toUpperCase();
+      return upper === targetSymbol || upper.startsWith(`${targetSymbol}_`);
+    });
+
+    const textMatches = Boolean(
+      (nameRe && nameRe.test(text))
+      || cashtagRe.test(text)
+      || (symbolRe && symbolRe.test(text)),
+    );
+
+    if (suggestionMatchIdx === -1 && !symbolsMatch && !textMatches) continue;
+
+    const lead = text.slice(0, 160);
+    const isPrimary = suggestionMatchIdx === 0
+      || symbolsMatch
+      || Boolean((nameRe && nameRe.test(lead)) || cashtagRe.test(lead));
+
+    const prefixKey = text.toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 50);
+    if (!prefixKey) continue;
+
+    const importanceRaw = Number(item.importance);
+    const candidate = {
+      title: text,
+      source: formatSourceLabel(item),
+      importance: Number.isFinite(importanceRaw) ? importanceRaw : 0,
+      isPrimary,
+      url: normalizeTreeNewsUrl(item.url),
+      publishedMs,
+      publishedIso: new Date(publishedMs).toISOString(),
+    };
+
+    const existing = byPrefix.get(prefixKey);
+    if (!existing || compareCandidatePriority(candidate, existing) < 0) {
+      byPrefix.set(prefixKey, candidate);
+    }
+  }
+
+  return [...byPrefix.values()]
+    .sort(compareCandidatePriority)
+    .slice(0, MAX_TREE_ARTICLES)
     .sort((left, right) => right.publishedMs - left.publishedMs);
 }
 
-async function fetchRssQuery(query, days) {
-  const params = new URLSearchParams({
-    q: query,
-    hl: 'en-US',
-    gl: 'US',
-    ceid: 'US:en',
-  });
-  const response = await fetch(`${GOOGLE_NEWS_RSS_BASE}?${params}`, {
-    headers: { 'User-Agent': 'Mozilla/5.0' },
+export async function fetchTreeNewsFeed(fetchImpl = fetch) {
+  const now = Date.now();
+  if (
+    treeNewsCache.items.length > 0
+    && now - treeNewsCache.fetchedAt < TREE_NEWS_CACHE_TTL_MS
+  ) {
+    return treeNewsCache.items;
+  }
+
+  const response = await fetchImpl(TREE_NEWS_API_URL, {
+    headers: { Accept: 'application/json' },
   });
   if (!response.ok) {
-    throw new Error(`Google News RSS HTTP ${response.status}`);
+    throw new Error(`Tree News API HTTP ${response.status}`);
   }
-  const xml = await response.text();
-  return parseGoogleNewsRss(xml, days);
-}
-
-async function fetchRecentNewsArticles({ name, symbol, days = LOOKBACK_DAYS }) {
-  const cleanName = String(name || symbol).trim();
-  const cleanSymbol = String(symbol || '').trim();
-  const primaryQuery = `("${cleanName}" OR ${cleanSymbol}) crypto -prediction -"price prediction" -"technical analysis" -"best crypto" -"top cryptos" when:${days}d`;
-  const primary = await fetchRssQuery(primaryQuery, days);
-  if (primary.length >= 5) return primary;
-
-  const fallbackQuery = `${cleanName} ${cleanSymbol} crypto when:${days}d`;
-  const fallback = await fetchRssQuery(fallbackQuery, days);
-  const mergedMap = new Map();
-  for (const item of [...primary, ...fallback]) {
-    const key = item.title.toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 45);
-    if (!mergedMap.has(key)) mergedMap.set(key, item);
+  const payload = await response.json();
+  if (!Array.isArray(payload)) {
+    throw new Error('Tree News API did not return an array.');
   }
-  return [...mergedMap.values()]
-    .sort((left, right) => right.publishedMs - left.publishedMs)
-    .slice(0, MAX_RSS_ARTICLES);
+
+  treeNewsCache.fetchedAt = now;
+  treeNewsCache.items = payload;
+  return payload;
 }
 
 async function verifyOwnerToken(accessToken, supabaseUrl, supabaseAnonKey) {
@@ -166,33 +225,35 @@ async function verifyOwnerToken(accessToken, supabaseUrl, supabaseAnonKey) {
   return result === true;
 }
 
-function buildGeminiTimelinePrompt({ name, symbol, articles, days = LOOKBACK_DAYS }) {
+function buildGeminiTimelinePrompt({ name, symbol, articles }) {
   const todayIso = new Date().toISOString().slice(0, 10);
   const listText = articles
-    .map((article, index) => `[${index + 1}] ${article.publishedIso} | ${article.source}${article.reputable ? ' (reputable)' : ''} | ${article.title} | ${article.url}`)
+    .map((article, index) => (
+      `[${index + 1}] ${article.publishedIso} | ${article.source} | importance:${article.importance} | ${article.title} | ${article.url || '(no url)'}`
+    ))
     .join('\n');
 
-  return `You are a crypto research analyst curating a high-signal project timeline for ${name} (${symbol}) covering ONLY the last ${days} days (up to ${todayIso}).
+  return `You are a crypto research analyst curating a high-signal project timeline for ${name} (${symbol}) up to ${todayIso}.
 
-Here are real recent news articles fetched from the last ${days} days:
+Here are real recent items fetched from Tree News (crypto news outlets, X/Twitter posts, exchange announcements/listings, governance proposals, and blogs):
 ${listText}
 
-Select UP TO 8 meaningful events or narratives from the list above ONLY. Keep every genuine feature update, partnership, or narrative/social catalyst even if the headline also mentions a price move. Quality strictly beats quantity: if only 1-3 real stories exist, return only those 1-3; only return [] if all articles are pure price-ticker/prediction noise.
+Select UP TO 8 meaningful events or narratives from the list above ONLY. Keep every genuine feature update, listing/delisting, governance proposal, partnership, or narrative/social catalyst even if the headline also mentions a price move. Quality strictly beats quantity: if only 1-3 real stories exist, return only those 1-3; only return [] if all items are pure price-ticker/prediction/irrelevant noise.
 
 INCLUDE (prioritize these):
 - Product & feature updates, protocol/network upgrades, mainnet/testnet launches, SDK/app releases
-- Social, narrative & ecosystem catalysts: notable social media discussions, founder/team statements, community/KOL sentiment shifts, major regional interest surges, and related-entity narratives (e.g., an OpenAI IPO narrative driving Sam Altman-linked Worldcoin)
-- Partnerships, integrations, acquisitions, fundraising, or CEX/DEX listings/delistings
-- Tokenomics changes (unlocks, burns, buybacks, fee switches, supply changes)
-- ETF, legal, or regulatory updates, security incidents (hacks, exploits, outages), and major governance proposals
+- Exchange listings, delistings, withdrawal/deposit notices with real impact (Binance, Upbit, Bithumb, Coinbase, etc.)
+- Governance proposals, soft/hard forks, security incidents (hacks, exploits, outages, recovery plans)
+- Social, narrative & ecosystem catalysts: notable X/Twitter posts from founders/teams/Wu Blockchain, community sentiment shifts, and related-entity narratives
+- Partnerships, integrations, acquisitions, fundraising, and tokenomics changes (unlocks, burns, buybacks, fee switches)
+- ETF, legal, or regulatory updates
 
-STRICTLY EXCLUDE (pure mechanical market-ticker noise with no underlying story):
+STRICTLY EXCLUDE (noise with no real underlying story for ${symbol}):
+- Items that only mention ${symbol} in passing while actually being about a completely different project
 - Leaderboard or price-only recaps with no real catalyst (e.g., "Tops gainers with 17% rise", "Price gains on short liquidations", "X rises/drops 5% today")
 - Price predictions, price forecasts, or technical/chart analysis
-- "Best crypto to buy" / "should you buy" listicles or generic newsletter roundups
-- Duplicate coverage of the same story (keep ONLY the single best reputable source per story)
-
-Source preference: when multiple outlets cover the same event, prefer reputable sources (CoinDesk, The Block, Blockworks, Decrypt, Cointelegraph, Bloomberg, Reuters, DL News, official announcements).
+- Promotional earn/yield-arena campaigns unless paired with a major listing or tokenomics change
+- Duplicate coverage of the same story (keep ONLY the single best/highest-importance entry per story)
 
 Return ONLY a valid JSON array with no commentary outside the JSON. Use this exact schema for every item:
 [
@@ -200,17 +261,17 @@ Return ONLY a valid JSON array with no commentary outside the JSON. Use this exa
     "date": "2026-12-21T04:47:00.000Z",
     "dateOnly": false,
     "title": "Short factual headline under 65 characters",
-    "content": "Concise 1-2 sentence factual summary based strictly on the selected article.",
-    "url": "exact URL copied verbatim from the selected article",
+    "content": "Concise 1-2 sentence factual summary based strictly on the selected item.",
+    "url": "exact URL copied verbatim from the selected item, or empty string if (no url)",
     "type": "social_hype",
     "sentiment": "bullish"
   }
 ]
 
 Rules:
-- STRICT: Only use events from the numbered article list above. NEVER invent events or include older historical events.
-- "date": copy the exact ISO timestamp from the selected article and set "dateOnly": false.
-- "url": copy the exact URL from the selected article. Never fabricate or alter URLs.
+- STRICT: Only use events from the numbered Tree News list above. NEVER invent events or include older historical events.
+- "date": copy the exact ISO timestamp from the selected item and set "dateOnly": false.
+- "url": copy the exact URL from the selected item verbatim, or "" if the item has (no url). Never fabricate or alter URLs.
 - "type": one of "team_news", "social_hype", "protocol", "listing", "tokenomics", "macro", "other".
 - "sentiment": one of "bullish", "bearish", "neutral".
 - Keep entries factual, non-duplicative, and sorted newest first.`;
@@ -226,8 +287,8 @@ async function readJsonBody(req) {
 }
 
 /**
- * Owner-only serverless endpoint that fetches real live news from the last 30 days
- * (Google News RSS, free/keyless) and uses Gemini API (free tier) to curate & summarize timeline events.
+ * Owner-only serverless endpoint that fetches real live crypto news from Tree News
+ * and uses Gemini API (free tier) to curate & summarize timeline events.
  * POST /api/events
  * Headers: Authorization: Bearer <supabase_access_token>
  * Body: { symbol, name, website?, twitter?, github? }
@@ -288,15 +349,17 @@ export default async function handler(req, res) {
 
   let articles;
   try {
-    articles = await fetchRecentNewsArticles({ name, symbol, days: LOOKBACK_DAYS });
+    const feed = await fetchTreeNewsFeed();
+    articles = filterTreeNewsForCoin(feed, { symbol, name, days: LOOKBACK_DAYS });
   } catch (err) {
-    console.error('Google News RSS fetch failed:', err);
-    return res.status(502).json({ error: 'Unable to fetch recent 30-day news feed.' });
+    console.error('Tree News fetch failed:', err);
+    return res.status(502).json({ error: 'Unable to fetch Tree News feed.' });
   }
 
   if (!articles.length) {
     return res.status(200).json({
       symbol,
+      source: 'Tree News',
       model,
       articlesScanned: 0,
       lookbackDays: LOOKBACK_DAYS,
@@ -305,7 +368,7 @@ export default async function handler(req, res) {
     });
   }
 
-  const prompt = buildGeminiTimelinePrompt({ name, symbol, articles, days: LOOKBACK_DAYS });
+  const prompt = buildGeminiTimelinePrompt({ name, symbol, articles });
   const geminiUrl = `${GEMINI_API_BASE}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiKey)}`;
 
   try {
@@ -369,6 +432,7 @@ export default async function handler(req, res) {
 
     return res.status(200).json({
       symbol,
+      source: 'Tree News',
       model,
       articlesScanned: articles.length,
       lookbackDays: LOOKBACK_DAYS,

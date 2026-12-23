@@ -23,6 +23,8 @@ import {
   Sparkles,
   Star,
   Sun,
+  ThumbsDown,
+  ThumbsUp,
   Trash2,
   X,
 } from 'lucide-react';
@@ -31,6 +33,14 @@ import { supabase } from './lib/supabase';
 import { fetchMarketUniverse } from './marketUniverse';
 import { fetchMarketPrices } from './marketPrices';
 import { fetchMarketCaps, getCoinMarketCap } from './marketCaps';
+import {
+  applyDailyVoteToggle,
+  compareCoinVotes,
+  fetchAllCoinVotes,
+  getCoinVoteScore,
+  getVotedCoinsList,
+  persistCoinVote,
+} from './coinVotes';
 import CoinDetailPage from './CoinDetailPage';
 import {
   countKijunSignals,
@@ -38,6 +48,7 @@ import {
   getKijunYesMarkets,
   getAboveKijunMarkets,
   getKijunSignalKey,
+  isStablecoinMarket,
 } from './kijun';
 import './styles.css';
 
@@ -457,6 +468,9 @@ function App() {
   const [starSelectedIds, setStarSelectedIds] = useState([]);
   const [isSavingStar, setIsSavingStar] = useState(false);
   const [starError, setStarError] = useState('');
+  const [coinVotesByKey, setCoinVotesByKey] = useState({});
+  const [isSavingVote, setIsSavingVote] = useState(false);
+  const [wishlistAboveKjOnly, setWishlistAboveKjOnly] = useState(true);
   const exchangeInfoRef = useRef(null);
   const sharedWatchlistIdRef = useRef(
     new URLSearchParams(window.location.hash.slice(1)).get('watchlist')
@@ -611,6 +625,16 @@ function App() {
     }
   }, [showToast]);
 
+  const loadCoinVotes = useCallback(async () => {
+    if (!supabase) return;
+    const { votesByKey, error } = await fetchAllCoinVotes(supabase);
+    if (error) {
+      console.error('Unable to load coin votes:', error);
+      return;
+    }
+    setCoinVotesByKey(votesByKey);
+  }, []);
+
   useEffect(() => {
     if (!supabase) return undefined;
 
@@ -643,13 +667,17 @@ function App() {
     });
 
     loadWatchlist();
-    const watchlistInterval = window.setInterval(loadWatchlist, REFRESH_INTERVAL);
+    loadCoinVotes();
+    const watchlistInterval = window.setInterval(() => {
+      loadWatchlist();
+      loadCoinVotes();
+    }, REFRESH_INTERVAL);
     return () => {
       active = false;
       window.clearInterval(watchlistInterval);
       authListener.subscription.unsubscribe();
     };
-  }, [loadWatchlist]);
+  }, [loadCoinVotes, loadWatchlist]);
 
   const marketWatchlists = watchlists.filter((list) => list.market_type === 'binance-spot');
   const navigableMarketWatchlists = marketWatchlists.filter((list) => !isDefaultWatchlist(list));
@@ -663,12 +691,13 @@ function App() {
     for (const market of [
       ...marketUniverse,
       ...watchlists.flatMap((list) => list.coins),
+      ...Object.values(coinVotesByKey),
     ]) {
       const key = getKijunSignalKey(market);
       if (!marketsByKey.has(key)) marketsByKey.set(key, market);
     }
     return [...marketsByKey.values()];
-  }, [marketUniverse, watchlists]);
+  }, [coinVotesByKey, marketUniverse, watchlists]);
   const isMarketNavActive = activeTab === 'catalog';
   const activeWatchlist = activeTab === 'market'
     ? marketWatchlists.find((list) => list.id === activeMarketWatchlistId) || navigableMarketWatchlists[0] || null
@@ -683,21 +712,37 @@ function App() {
       exchange: 'Binance Spot',
     }))
     : CUSTOM_MARKETS), [activeTab]);
+  const wishlistBaseCoins = useMemo(
+    () => getVotedCoinsList(coinVotesByKey),
+    [coinVotesByKey],
+  );
   const coins = useMemo(() => (activeTab === 'catalog'
     ? marketUniverse
     : activeTab === 'kijun-today'
       ? getKijunYesMarkets(globalKijunMarkets, marketKijunSignals)
       : activeTab === 'above-kj'
         ? getAboveKijunMarkets(globalKijunMarkets, marketKijunSignals)
-        : activeWatchlist?.coins || (supabase ? [] : fallbackCoins)), [
+        : activeTab === 'conviction'
+          ? (wishlistAboveKjOnly
+            ? wishlistBaseCoins.filter((coin) => (
+              !isStablecoinMarket(coin)
+              && marketKijunSignals[getKijunSignalKey(coin)]?.aboveKijun === true
+            ))
+            : wishlistBaseCoins)
+          : activeWatchlist?.coins || (supabase ? [] : fallbackCoins)), [
     activeTab,
     activeWatchlist,
     fallbackCoins,
     globalKijunMarkets,
     marketKijunSignals,
     marketUniverse,
+    wishlistAboveKjOnly,
+    wishlistBaseCoins,
   ]);
-  const isGlobalKijunView = activeTab === 'catalog' || activeTab === 'kijun-today' || activeTab === 'above-kj';
+  const isGlobalKijunView = activeTab === 'catalog'
+    || activeTab === 'kijun-today'
+    || activeTab === 'above-kj'
+    || activeTab === 'conviction';
   const isUniverseView = isGlobalKijunView;
   const isMarketView = activeTab === 'market' || isUniverseView;
   const activeKijunSignals = isGlobalKijunView ? marketKijunSignals : kijunSignals;
@@ -709,6 +754,7 @@ function App() {
     const match = [
       ...marketUniverse,
       ...watchlists.flatMap((list) => list.coins),
+      ...Object.values(coinVotesByKey),
       ...CUSTOM_MARKETS,
       ...seedCoins.map((coin) => ({
         ...coin,
@@ -718,7 +764,7 @@ function App() {
       })),
     ].find((item) => getKijunSignalKey(item) === selectedCoinKey);
     return match || buildFallbackCoinFromKey(selectedCoinKey);
-  }, [marketUniverse, selectedCoinKey, watchlists]);
+  }, [coinVotesByKey, marketUniverse, selectedCoinKey, watchlists]);
 
   const selectedCoinTicker = selectedCoin
     ? prices[selectedCoin.instrument] || customPrices[selectedCoin.instrument] || selectedCoinFallbackTicker
@@ -1003,6 +1049,10 @@ function App() {
           const rightHasValue = Number.isFinite(rightValue);
           if (leftHasValue !== rightHasValue) return leftHasValue ? -1 : 1;
           comparison = leftHasValue ? leftValue - rightValue : left.symbol.localeCompare(right.symbol);
+        } else if (sortBy === 'conviction') {
+          const leftVote = coinVotesByKey[getKijunSignalKey(left)] || { likes: 0, dislikes: 0, symbol: left.symbol };
+          const rightVote = coinVotesByKey[getKijunSignalKey(right)] || { likes: 0, dislikes: 0, symbol: right.symbol };
+          comparison = -compareCoinVotes(leftVote, rightVote);
         } else if (sortBy === 'symbol') {
           comparison = left.symbol.localeCompare(right.symbol);
         } else {
@@ -1015,7 +1065,7 @@ function App() {
         }
         return comparison * (sortDirection === 'asc' ? 1 : -1);
       });
-  }, [activeKijunSignals, activeTab, coins, marketCaps, prices, search, sortBy, sortDirection]);
+  }, [activeKijunSignals, activeTab, coinVotesByKey, coins, marketCaps, prices, search, sortBy, sortDirection]);
 
   const gainers = useMemo(
     () => coins.filter((coin) => (prices[coin.instrument]?.change ?? 0) > 0).length,
@@ -1038,7 +1088,8 @@ function App() {
   const kijunSignalCount = countKijunSignals(signalScopeMarkets, activeKijunSignals);
   const aboveKijunSignalCount = countAboveKijunSignals(signalScopeMarkets, activeKijunSignals);
   const kijunUnavailableCount = signalScopeMarkets.filter(
-    (market) => activeKijunSignals[getKijunSignalKey(market)]?.status === 'unavailable',
+    (market) => !isStablecoinMarket(market)
+      && activeKijunSignals[getKijunSignalKey(market)]?.status === 'unavailable',
   ).length;
   const snapshotDateLabel = activeKijunSnapshotAt
     ? new Date(activeKijunSnapshotAt).toLocaleDateString('en-US', { timeZone: 'Asia/Ho_Chi_Minh' })
@@ -1132,7 +1183,7 @@ function App() {
       setSortDirection((current) => current === 'asc' ? 'desc' : 'asc');
     } else {
       setSortBy(field);
-      setSortDirection(field === 'change' ? 'desc' : 'asc');
+      setSortDirection(field === 'change' || field === 'conviction' ? 'desc' : 'asc');
     }
   };
 
@@ -1418,6 +1469,63 @@ function App() {
     showToast(`${newCoin.symbol} was added to the watchlist.`);
   };
 
+  const handleVoteCoin = useCallback(async (coin, action) => {
+    if (!supabase || !isOwner || !coin?.provider || !coin?.instrument) return;
+    const marketKey = getKijunSignalKey(coin);
+    const previousVotes = coinVotesByKey;
+    const current = previousVotes[marketKey] || {
+      market_key: marketKey,
+      symbol: coin.symbol,
+      name: coin.name || coin.symbol,
+      provider: coin.provider,
+      instrument: coin.instrument,
+      exchange: coin.exchange || coin.provider,
+      likes: 0,
+      dislikes: 0,
+      today_likes: 0,
+      today_dislikes: 0,
+      last_vote_date: null,
+      last_vote_type: null,
+    };
+
+    const next = applyDailyVoteToggle(current, action);
+    if (!next) return;
+
+    setCoinVotesByKey((prev) => {
+      const nextMap = { ...prev };
+      if (next.likes === 0 && next.dislikes === 0) {
+        delete nextMap[marketKey];
+      } else {
+        nextMap[marketKey] = {
+          ...current,
+          likes: next.likes,
+          dislikes: next.dislikes,
+          today_likes: next.todayLikes,
+          today_dislikes: next.todayDislikes,
+          last_vote_date: next.lastVoteDate,
+          last_vote_type: next.lastVoteType,
+          updated_at: new Date().toISOString(),
+        };
+      }
+      return nextMap;
+    });
+
+    setIsSavingVote(true);
+    const { row, error } = await persistCoinVote(supabase, coin, next);
+    setIsSavingVote(false);
+
+    if (error) {
+      console.error('Unable to save coin vote:', error);
+      setCoinVotesByKey(previousVotes);
+      showToast('Unable to save vote. Run the latest coin_votes Supabase migration first.');
+      return;
+    }
+
+    if (row) {
+      setCoinVotesByKey((prev) => ({ ...prev, [marketKey]: row }));
+    }
+  }, [coinVotesByKey, isOwner, showToast]);
+
   const handleRemoveCoin = async (coin) => {
     if (!supabase || !isOwner || !activeWatchlist) return;
     const { error } = await supabase
@@ -1508,6 +1616,22 @@ function App() {
           >
             KJ Today
           </button>
+          <button
+            className={`nav-link ${activeTab === 'conviction' ? 'nav-link-active' : ''}`}
+            type="button"
+            aria-pressed={activeTab === 'conviction'}
+            onClick={() => {
+              closeCoinDetail();
+              setActiveNavTarget('conviction');
+              setActiveTab('conviction');
+              setSortBy('conviction');
+              setSortDirection('desc');
+              setPage(0);
+              setSearch('');
+            }}
+          >
+            Wishlist
+          </button>
           {navWatchlists.map((list) => {
             const isActive = activeNavTarget === list.id
               || (!activeNavTarget && activeWatchlist?.id === list.id);
@@ -1583,6 +1707,7 @@ function App() {
             coin={selectedCoin}
             ticker={selectedCoinTicker}
             kijunSignal={selectedCoinKijunSignal}
+            marketCap={selectedCoin ? getCoinMarketCap(selectedCoin.symbol, marketCaps) : null}
             theme={theme}
             onBack={closeCoinDetail}
             CoinAvatar={CoinAvatar}
@@ -1592,6 +1717,9 @@ function App() {
             getMarketUrl={getMarketUrl}
             isOwner={isOwner}
             accessToken={session?.access_token || ''}
+            coinVote={selectedCoin ? coinVotesByKey[getKijunSignalKey(selectedCoin)] || null : null}
+            onVoteCoin={handleVoteCoin}
+            isSavingVote={isSavingVote}
           />
         ) : <>
         <section className="hero" id="overview">
@@ -1606,7 +1734,9 @@ function App() {
                   ? 'Coins with a Kijun YES signal in the latest snapshot.'
                   : activeTab === 'above-kj'
                     ? 'Coins whose latest closed 1D candle closed above Kijun 26.'
-                    : 'Track your personal Binance Spot watchlist.'}</p>
+                    : activeTab === 'conviction'
+                      ? 'Owner wishlist coins (+1 or higher), filtered by Above KJ by default.'
+                      : 'Track your personal Binance Spot watchlist.'}</p>
             <div className="hero-meta">
               <span><span className="status-dot" /> {activeTab === 'watchlist'
                 ? 'Multi-exchange'
@@ -1795,7 +1925,9 @@ function App() {
                     ? 'KJ Today'
                     : activeTab === 'above-kj'
                       ? 'Above KJ'
-                      : activeWatchlist?.name || 'Watchlist'}</h2>
+                      : activeTab === 'conviction'
+                        ? 'Wishlist'
+                        : activeWatchlist?.name || 'Watchlist'}</h2>
                 <span className="count-badge">{coins.length}</span>
               </div>
               <p>{activeTab === 'catalog'
@@ -1804,7 +1936,11 @@ function App() {
                   ? 'Auto-updates with coins showing a YES signal in the latest Kijun snapshot.'
                   : activeTab === 'above-kj'
                     ? 'Auto-updates with coins whose latest closed 1D candle is above Kijun 26.'
-                    : 'Your Binance Spot coin list.'}</p>
+                    : activeTab === 'conviction'
+                      ? (wishlistAboveKjOnly
+                        ? 'Showing +1 coins currently Above KJ (1D close > Kijun 26).'
+                        : 'Showing all +1 coins, ranked by likes − dislikes.')
+                      : 'Your Binance Spot coin list.'}</p>
             </div>
             <div className="panel-tools">
               {activeTab === 'market'
@@ -1842,6 +1978,21 @@ function App() {
                     <Trash2 size={15} />
                   </button>
                 </>
+              )}
+              {activeTab === 'conviction' && (
+                <button
+                  type="button"
+                  className={`wishlist-filter-toggle ${wishlistAboveKjOnly ? 'is-active' : ''}`}
+                  aria-pressed={wishlistAboveKjOnly}
+                  title="Only show wishlist coins whose 1D close is above Kijun 26"
+                  onClick={() => {
+                    setWishlistAboveKjOnly((current) => !current);
+                    setPage(0);
+                  }}
+                >
+                  <ArrowUpRight size={14} />
+                  <span>Above KJ only</span>
+                </button>
               )}
               <label className="search-box">
                 <Search size={16} />
@@ -1897,6 +2048,9 @@ function App() {
                   <th><button type="button" className="sort-heading" onClick={() => changeSort('volume')}>24H VOLUME <ChevronDown size={12} /></button></th>
                   <th title="Volume change between the latest closed 1D candle and the previous 1D candle"><button type="button" className="sort-heading" onClick={() => changeSort('volumeChange24h')}>Volume (24h%) <ChevronDown size={12} /></button></th>
                   <th><button type="button" className="sort-heading" onClick={() => changeSort('marketCap')}>MARKET CAP <ChevronDown size={12} /></button></th>
+                  {activeTab === 'conviction' && (
+                    <th><button type="button" className="sort-heading" onClick={() => changeSort('conviction')}>SCORE <ChevronDown size={12} /></button></th>
+                  )}
                   {showMarketRowActions && <th className="action-heading"><span className="sr-only">Actions</span></th>}
                 </tr>
               </thead>
@@ -1950,10 +2104,14 @@ function App() {
                         </span>
                       </td>
                       <td className="kijun-cell">
-                        <KijunSignal signal={activeKijunSignals[getKijunSignalKey(coin)]} />
+                        {isStablecoinMarket(coin)
+                          ? <span className="kijun-signal kijun-signal-neutral" title="Stablecoin excluded from Kijun signals">—</span>
+                          : <KijunSignal signal={activeKijunSignals[getKijunSignalKey(coin)]} />}
                       </td>
                       <td className="kijun-cell">
-                        <AboveKijunSignal signal={activeKijunSignals[getKijunSignalKey(coin)]} />
+                        {isStablecoinMarket(coin)
+                          ? <span className="kijun-signal kijun-signal-neutral" title="Stablecoin excluded from Kijun signals">—</span>
+                          : <AboveKijunSignal signal={activeKijunSignals[getKijunSignalKey(coin)]} />}
                       </td>
                       <td className="volume-cell">{ticker ? formatCompact(ticker.volume) : <span className="muted-value">—</span>}</td>
                       <td>
@@ -1973,6 +2131,24 @@ function App() {
                           return mcap !== null ? formatCompact(mcap) : <span className="muted-value">—</span>;
                         })()}
                       </td>
+                      {activeTab === 'conviction' && (
+                        <td className="conviction-cell">
+                          {(() => {
+                            const vote = coinVotesByKey[getKijunSignalKey(coin)] || { likes: 0, dislikes: 0 };
+                            const score = getCoinVoteScore(vote);
+                            return (
+                              <div className="conviction-pill">
+                                <span className="conviction-like"><ThumbsUp size={12} /> {vote.likes}</span>
+                                <span className="conviction-sep">·</span>
+                                <span className="conviction-dislike"><ThumbsDown size={12} /> {vote.dislikes}</span>
+                                <span className={`conviction-score ${score > 0 ? 'is-positive' : score < 0 ? 'is-negative' : 'is-neutral'}`}>
+                                  {score > 0 ? `+${score}` : score}
+                                </span>
+                              </div>
+                            );
+                          })()}
+                        </td>
+                      )}
                       {showMarketRowActions && (
                         <td className="action-cell">
                           <button className="row-action" type="button" title={`Remove ${coin.symbol}`} aria-label={`Remove ${coin.symbol}`} onClick={() => handleRemoveCoin(coin)}>
@@ -1984,7 +2160,7 @@ function App() {
                   );
                 })}
                 {!visibleCoins.length && (
-                  <tr><td className="empty-cell" colSpan={showMarketRowActions ? 11 : 10}>
+                  <tr><td className="empty-cell" colSpan={showMarketRowActions || activeTab === 'conviction' ? 11 : 10}>
                     {activeTab === 'catalog' && isLoadingCatalog
                       ? <><LoaderCircle className="is-spinning" size={16} /> Loading market catalog...</>
                       : (activeTab === 'kijun-today' || activeTab === 'above-kj') && (isLoadingCatalog || isLoadingMarketKijunSignals)
@@ -1993,6 +2169,12 @@ function App() {
                           ? <><Search size={18} /> No coins with a YES signal today.</>
                           : activeTab === 'above-kj'
                             ? <><Search size={18} /> No coins closed above Kijun.</>
+                            : activeTab === 'conviction'
+                              ? (wishlistAboveKjOnly && (isLoadingCatalog || isLoadingMarketKijunSignals)
+                                ? <><LoaderCircle className="is-spinning" size={16} /> Loading Kijun signals...</>
+                                : wishlistAboveKjOnly && wishlistBaseCoins.length > 0
+                                  ? <><ArrowUpRight size={18} /> No wishlist coins are currently Above KJ. Turn off “Above KJ only” to view all {wishlistBaseCoins.length} coins.</>
+                                  : <><ThumbsUp size={18} /> No coins in Wishlist yet. Open any coin detail page as Owner to like a coin.</>)
                       : <><Search size={18} /> No matching coins found.</>}
                   </td></tr>
                 )}
@@ -2144,10 +2326,14 @@ function App() {
                         </span>
                       </td>
                       <td className="kijun-cell">
-                        <KijunSignal signal={activeKijunSignals[getKijunSignalKey(market)]} />
+                        {isStablecoinMarket(market)
+                          ? <span className="kijun-signal kijun-signal-neutral" title="Stablecoin excluded from Kijun signals">—</span>
+                          : <KijunSignal signal={activeKijunSignals[getKijunSignalKey(market)]} />}
                       </td>
                       <td className="kijun-cell">
-                        <AboveKijunSignal signal={activeKijunSignals[getKijunSignalKey(market)]} />
+                        {isStablecoinMarket(market)
+                          ? <span className="kijun-signal kijun-signal-neutral" title="Stablecoin excluded from Kijun signals">—</span>
+                          : <AboveKijunSignal signal={activeKijunSignals[getKijunSignalKey(market)]} />}
                       </td>
                       <td className="volume-cell">{ticker ? formatCompact(ticker.volume) : <span className="muted-value">—</span>}</td>
                       <td>
