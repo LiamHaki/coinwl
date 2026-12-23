@@ -19,10 +19,16 @@ if ($now.TimeOfDay -lt $dailyStart) {
 }
 
 "[$($now.ToString('o'))] Starting Kijun scan." | Add-Content -LiteralPath $logPath
-& $NodePath $scannerPath 2>&1 | ForEach-Object {
-  $_.ToString() | Add-Content -LiteralPath $logPath
+$previousErrorAction = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+try {
+  & $NodePath $scannerPath 2>&1 | ForEach-Object {
+    $_.ToString() | Add-Content -LiteralPath $logPath
+  }
+  $exitCode = $LASTEXITCODE
+} finally {
+  $ErrorActionPreference = $previousErrorAction
 }
-$exitCode = $LASTEXITCODE
 "[$((Get-Date).ToString('o'))] Scanner exited with code $exitCode." |
   Add-Content -LiteralPath $logPath
 exit $exitCode
