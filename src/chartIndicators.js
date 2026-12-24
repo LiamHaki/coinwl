@@ -14,7 +14,7 @@ export const DEFAULT_INDICATORS = [
   { id: 'macd', kind: 'macd', label: 'MACD', enabled: false, fast: 12, slow: 26, signal: 9, group: 'oscillator' },
   { id: 'atr', kind: 'atr', label: 'ATR', enabled: false, period: 14, color: '#f97316', group: 'oscillator' },
   { id: 'stochRsi', kind: 'stochRsi', label: 'Stoch RSI', enabled: false, rsiPeriod: 14, stochPeriod: 14, kSmooth: 3, dSmooth: 3, group: 'oscillator' },
-  { id: 'vsBtc', kind: 'vsBtc', label: 'vs BTC (%)', enabled: false, color: '#8ab4f8', group: 'oscillator' },
+  { id: 'vsBtc', kind: 'vsBtc', label: 'VS BTC (D)', enabled: false, period: 14, color: '#8ab4f8', group: 'oscillator' },
 ];
 
 function clampInt(value, fallback, min = 2, max = 500) {

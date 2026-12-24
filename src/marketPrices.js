@@ -1,6 +1,7 @@
 const BINANCE_SPOT_API = 'https://api.binance.com/api/v3';
 const BINANCE_FUTURES_API = 'https://fapi.binance.com/fapi/v1';
 const HYPERLIQUID_INFO_API = 'https://api.hyperliquid.xyz/info';
+const COINBASE_EXCHANGE_API = 'https://api.exchange.coinbase.com';
 const BINANCE_BATCH_SIZE = 100;
 
 async function fetchJson(url, options, fetchImplementation) {
@@ -87,6 +88,38 @@ async function fetchHyperliquidPrices(coins, fetchImplementation) {
   return { entries, hasFailures };
 }
 
+async function fetchCoinbasePrices(coins, fetchImplementation) {
+  const statsMap = await fetchJson(
+    `${COINBASE_EXCHANGE_API}/products/stats`,
+    undefined,
+    fetchImplementation,
+  );
+  if (!statsMap || typeof statsMap !== 'object' || Array.isArray(statsMap)) {
+    throw new Error('Coinbase returned invalid stats data.');
+  }
+
+  const entries = [];
+  let hasFailures = false;
+  for (const coin of coins) {
+    const s = statsMap[coin.instrument]?.stats_24hour;
+    if (!s || s.last === undefined || s.last === null) {
+      hasFailures = true;
+      continue;
+    }
+    const price = Number(s.last);
+    const open = Number(s.open);
+    const change = Number.isFinite(open) && open > 0 ? ((price - open) / open) * 100 : NaN;
+    entries.push([coin.instrument, normalizeTicker(
+      price,
+      change,
+      s.high,
+      s.low,
+      Number(s.volume) * price,
+    )]);
+  }
+  return { entries, hasFailures };
+}
+
 async function fetchIndividualMarketPrice(market, fetchImplementation) {
   if (market.provider === 'okx') {
     const result = await fetchJson(
@@ -104,23 +137,6 @@ async function fetchIndividualMarketPrice(market, fetchImplementation) {
       ticker.high24h,
       ticker.low24h,
       Number(ticker.vol24h) * price,
-    );
-  }
-
-  if (market.provider === 'coinbase') {
-    const product = encodeURIComponent(market.instrument);
-    const [ticker, stats] = await Promise.all([
-      fetchJson(`https://api.exchange.coinbase.com/products/${product}/ticker`, undefined, fetchImplementation),
-      fetchJson(`https://api.exchange.coinbase.com/products/${product}/stats`, undefined, fetchImplementation),
-    ]);
-    const price = Number(ticker.price);
-    const open = Number(stats.open);
-    return normalizeTicker(
-      price,
-      ((price - open) / open) * 100,
-      stats.high,
-      stats.low,
-      Number(stats.volume) * price,
     );
   }
 
@@ -165,8 +181,22 @@ export async function fetchMarketPrices(coins, { fetchImplementation = fetch } =
     }
   }
 
+  const coinbaseMarkets = groupedCoins.get('coinbase') || [];
+  if (coinbaseMarkets.length) {
+    try {
+      const batch = await fetchCoinbasePrices(coinbaseMarkets, fetchImplementation);
+      results.push(...batch.entries);
+      hasFailures ||= batch.hasFailures;
+    } catch (error) {
+      console.error('Unable to refresh Coinbase tickers:', error);
+      hasFailures = true;
+    }
+  }
+
   const individualMarkets = coins.filter(
-    (coin) => !batchProviders.includes(coin.provider) && coin.provider !== 'hyperliquid',
+    (coin) => !batchProviders.includes(coin.provider)
+      && coin.provider !== 'hyperliquid'
+      && coin.provider !== 'coinbase',
   );
   const individualResults = await Promise.all(individualMarkets.map(async (market) => {
     try {
@@ -179,5 +209,8 @@ export async function fetchMarketPrices(coins, { fetchImplementation = fetch } =
   }));
   results.push(...individualResults.filter(Boolean));
 
-  return { prices: Object.fromEntries(results), hasFailures };
+  return {
+    prices: Object.fromEntries(results),
+    hasFailures,
+  };
 }

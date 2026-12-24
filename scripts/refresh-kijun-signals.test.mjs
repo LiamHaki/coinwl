@@ -152,6 +152,18 @@ test('writes a completed snapshot for the exchange catalog and saved watchlist m
     ],
   };
   const hyperliquidInfo = [{ universe: [{ name: 'BTC' }, { name: 'PERP_ONLY' }] }, []];
+  const coinbaseProducts = [
+    { id: 'BTC-USD', base_currency: 'BTC', quote_currency: 'USD', status: 'online' },
+    { id: 'CB_ONLY-USD', base_currency: 'CB_ONLY', quote_currency: 'USD', status: 'online' },
+  ];
+  const coinbaseCandles = Array.from({ length: 26 }, (_, day) => [
+    day * 86400,
+    day === 25 ? '99' : '90',
+    '110',
+    '100',
+    day === 25 ? '101' : '100',
+    '1',
+  ]);
   const requests = [];
   let insertedSignals;
   let completedRun;
@@ -166,6 +178,12 @@ test('writes a completed snapshot for the exchange catalog and saved watchlist m
     }
     if (url.pathname.endsWith('/watchlist_coins')) return jsonResponse(savedMarkets);
     if (url.pathname.endsWith('/exchangeInfo')) return jsonResponse(binanceInfo);
+    if (url.hostname === 'api.exchange.coinbase.com' && url.pathname === '/products') {
+      return jsonResponse(coinbaseProducts);
+    }
+    if (url.hostname === 'api.exchange.coinbase.com' && url.pathname.endsWith('/candles')) {
+      return jsonResponse(coinbaseCandles);
+    }
     if (body?.type === 'metaAndAssetCtxs') return jsonResponse(hyperliquidInfo);
     if (body?.type === 'candleSnapshot') return jsonResponse(hyperliquidCandles);
     if (url.pathname.endsWith('/klines')) return jsonResponse(candleRows);
@@ -190,16 +208,18 @@ test('writes a completed snapshot for the exchange catalog and saved watchlist m
     fetchImplementation,
   });
 
-  assert.equal(result.total, 4);
+  assert.equal(result.total, 5);
   assert.equal(result.unavailable, 0);
-  assert.equal(insertedSignals.length, 4);
+  assert.equal(insertedSignals.length, 5);
   assert.deepEqual(new Set(insertedSignals.map(({ provider, instrument }) => `${provider}:${instrument}`)), new Set([
     'binance-spot:BTCUSDT',
     'binance-spot:ETHUSDT',
     'hyperliquid:PERP_ONLY-USD',
+    'coinbase:CB_ONLY-USD',
     'binance-futures:BNBUSDT',
   ]));
   assert.ok(insertedSignals.every(({ status }) => status === 'yes'));
+  assert.ok(insertedSignals.every((row) => typeof row.is_ignition === 'boolean'));
   assert.equal(completedRun.status, 'completed');
   assert.ok(requests.some(({ url, options }) => (
     url.pathname.endsWith('/kijun_scan_runs') && options.method === 'DELETE'
@@ -229,4 +249,42 @@ test('skips repeated startup scans when today already has a saved snapshot', asy
   assert.equal(result.total, 3);
   assert.equal(requests.length, 1);
   assert.match(requests[0].search, /candle_close_at=eq/);
+});
+
+test('computes 60D Wyckoff screener metrics and relative strength vs BTCUSDT without extra requests', async () => {
+  const asOfMs = 70 * DAY_MILLISECONDS + 1;
+  const btcRows = Array.from({ length: 65 }, (_, day) => makeBinanceCandle(day, {
+    open: '100',
+    high: '110',
+    low: '90',
+    close: day === 64 ? '110' : '100', // BTC 14D return = +10%
+  }));
+  const altRows = Array.from({ length: 65 }, (_, day) => makeBinanceCandle(day, {
+    open: '100',
+    high: '120',
+    low: '100',
+    close: day === 64 ? '118' : '100', // ALT 14D return = +18% => rs_btc_14d = +8%
+  }));
+
+  let fetchCalls = 0;
+  const fetchImplementation = async (url) => {
+    fetchCalls += 1;
+    return jsonResponse(url.includes('BTCUSDT') ? btcRows : altRows);
+  };
+
+  const results = await scanMarkets([
+    { provider: 'binance-spot', instrument: 'BTCUSDT', symbol: 'BTC' },
+    { provider: 'binance-spot', instrument: 'SOLUSDT', symbol: 'SOL' },
+  ], asOfMs, { fetchImplementation });
+
+  assert.equal(fetchCalls, 2);
+  const btc = results.find((r) => r.instrument === 'BTCUSDT');
+  const sol = results.find((r) => r.instrument === 'SOLUSDT');
+  assert.ok(Math.abs(btc.rs_btc_14d - 0) < 1e-9);
+  assert.ok(Math.abs(sol.rs_btc_14d - 8) < 1e-9);
+  assert.ok(Number.isFinite(sol.dist_kijun_pct));
+  assert.ok(Number.isFinite(sol.atr_ratio_14_60));
+  assert.ok(Math.abs(sol.range_30d_pct - 20) < 1e-9);
+  assert.ok(Math.abs(sol.pos_60d_pct - 90) < 1e-9);
+  assert.ok(Number.isFinite(sol.cmf_14));
 });

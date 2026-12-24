@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AreaSeries,
+  BaselineSeries,
   CandlestickSeries,
   ColorType,
   CrosshairMode,
@@ -14,6 +15,8 @@ import {
   ArrowUpRight,
   BarChart3,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Code2,
   Compass,
   ExternalLink,
@@ -26,6 +29,7 @@ import {
   ThumbsDown,
   ThumbsUp,
   X,
+  Zap,
 } from 'lucide-react';
 import { dedupeAndSortCandles, fetchCandlesPage, getTimeframeConfig, TIMEFRAME_OPTIONS } from './marketCandles';
 import { fetchCoinMetadata } from './coinMetadata';
@@ -55,7 +59,7 @@ import { getCoinVoteScore, getTodayVoteCounts } from './coinVotes';
 import CoinEventsOverlay from './CoinEventsOverlay';
 import CoinTimelineSection from './CoinTimelineSection';
 import CoinOnChainSection from './CoinOnChainSection';
-import { BTC_BENCHMARK_MARKET, computeRelativePerformance } from './btcComparison';
+import { BTC_BENCHMARK_MARKET, computeRollingVsBtc } from './btcComparison';
 
 const BTC_BENCHMARK_CACHE_TTL_MS = 5 * 60 * 1000;
 const btcBenchmarkCache = new Map();
@@ -153,6 +157,10 @@ export default function CoinDetailPage({
   coinVote = null,
   onVoteCoin = null,
   isSavingVote = false,
+  prevCoin = null,
+  nextCoin = null,
+  coinPositionLabel = '',
+  onNavigateCoin = null,
 }) {
   const [timeframe, setTimeframe] = useState('1d');
   const [chartType, setChartType] = useState('candles');
@@ -179,6 +187,32 @@ export default function CoinDetailPage({
   const [showIndicatorsMenu, setShowIndicatorsMenu] = useState(false);
   const [indicatorSearch, setIndicatorSearch] = useState('');
   const [btcCandles, setBtcCandles] = useState([]);
+
+  useEffect(() => {
+    if (!onNavigateCoin || (!prevCoin && !nextCoin)) return undefined;
+    const handleKeyDown = (event) => {
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = event.target;
+      if (
+        target
+        && (target.tagName === 'INPUT'
+          || target.tagName === 'TEXTAREA'
+          || target.tagName === 'SELECT'
+          || target.isContentEditable)
+      ) {
+        return;
+      }
+      if (event.key === 'ArrowLeft' && prevCoin) {
+        event.preventDefault();
+        onNavigateCoin(prevCoin);
+      } else if (event.key === 'ArrowRight' && nextCoin) {
+        event.preventDefault();
+        onNavigateCoin(nextCoin);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [nextCoin, onNavigateCoin, prevCoin]);
 
   const chartHostRef = useRef(null);
   const indicatorsMenuRef = useRef(null);
@@ -464,7 +498,10 @@ export default function CoinDetailPage({
         return {
           ind,
           data: (!isBtcCoin && btcCandles.length)
-            ? computeRelativePerformance(candles, btcCandles, { windowDays: null, isDaily: timeframeConfig.isDaily })
+            ? computeRollingVsBtc(candles, btcCandles, {
+              lookbackDays: ind.period || 14,
+              isDaily: timeframeConfig.isDaily,
+            })
             : null,
         };
       }
@@ -514,7 +551,7 @@ export default function CoinDetailPage({
       if (ind.kind === 'vsBtc' && data?.points?.length) {
         return {
           id: ind.id,
-          label: 'vs BTC',
+          label: `VS BTC ${data.windowLabel || `${ind.period || 14}D`}`,
           color: ind.color,
           kind: 'vsBtc',
           map: new Map(data.points.map((p) => [p.time, p])),
@@ -927,42 +964,38 @@ export default function CoinDetailPage({
         dS.setData(data.d);
         kS.createPriceLine({ price: 80, color: 'rgba(242, 139, 130, 0.55)', lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: false });
         kS.createPriceLine({ price: 20, color: 'rgba(109, 213, 140, 0.55)', lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: false });
-      } else if (ind.kind === 'vsBtc' && data?.coinSeries?.length && data?.btcSeries?.length) {
+      } else if (ind.kind === 'vsBtc' && data?.spreadSeries?.length) {
         const pane = chart.addPane();
-        pane.setStretchFactor(0.32);
+        pane.setStretchFactor(0.3);
         const pctFormat = {
           type: 'custom',
           minMove: 0.01,
           formatter: (v) => (Number.isFinite(v) ? `${v > 0 ? '+' : ''}${v.toFixed(1)}%` : '0%'),
         };
-        const btcS = registerSeries(pane.addSeries(LineSeries, {
-          color: colors.text,
-          lineWidth: 1.5,
-          lineStyle: LineStyle.Dashed,
-          priceLineVisible: false,
-          lastValueVisible: true,
-          crosshairMarkerVisible: true,
-          priceFormat: pctFormat,
-          title: 'BTC',
-        }));
-        btcS.setData(data.btcSeries);
-        btcS.createPriceLine({
-          price: 0,
-          color: theme === 'dark' ? 'rgba(154, 160, 166, 0.4)' : 'rgba(107, 114, 128, 0.35)',
-          lineWidth: 1,
-          lineStyle: LineStyle.Dashed,
-          axisLabelVisible: false,
-        });
-        const coinS = registerSeries(pane.addSeries(LineSeries, {
-          color: colors.kijun,
+        const rsTitle = `VS BTC ${data.windowLabel || `${ind.period || 14}D`}`;
+        const rsSeries = registerSeries(pane.addSeries(BaselineSeries, {
+          baseValue: { type: 'price', price: 0 },
+          topLineColor: colors.up,
+          topFillColor1: colors.areaTop,
+          topFillColor2: colors.areaBottom,
+          bottomLineColor: colors.down,
+          bottomFillColor1: colors.areaBottomDown,
+          bottomFillColor2: colors.areaTopDown,
           lineWidth: 2,
           priceLineVisible: false,
           lastValueVisible: true,
           crosshairMarkerVisible: true,
           priceFormat: pctFormat,
-          title: coin.symbol,
+          title: rsTitle,
         }));
-        coinS.setData(data.coinSeries);
+        rsSeries.setData(data.spreadSeries);
+        rsSeries.createPriceLine({
+          price: 0,
+          color: theme === 'dark' ? 'rgba(154, 160, 166, 0.45)' : 'rgba(107, 114, 128, 0.4)',
+          lineWidth: 1,
+          lineStyle: LineStyle.Dashed,
+          axisLabelVisible: false,
+        });
       }
     }
 
@@ -998,6 +1031,9 @@ export default function CoinDetailPage({
                 )}
                 {!isStablecoinMarket(coin) && kijunSignal?.aboveKijun === true && (
                   <span className="detail-badge detail-badge-green"><ArrowUpRight size={12} /> Above KJ</span>
+                )}
+                {!isStablecoinMarket(coin) && kijunSignal?.isIgnition === true && (
+                  <span className="detail-badge detail-badge-green"><Zap size={12} /> KJ Ignition</span>
                 )}
               </div>
               <p className="coin-detail-meta">
@@ -1255,9 +1291,6 @@ export default function CoinDetailPage({
                                   {item.kind === 'stochRsi' && (
                                     <span className="indicator-meta-tag">{item.rsiPeriod},{item.stochPeriod}</span>
                                   )}
-                                  {item.kind === 'vsBtc' && (
-                                    <span className="indicator-meta-tag">%</span>
-                                  )}
                                 </div>
                               ))}
                             </div>
@@ -1338,14 +1371,11 @@ export default function CoinDetailPage({
                     if (!val) return null;
                     return (
                       <React.Fragment key={entry.id}>
-                        <span style={{ color: theme === 'dark' ? '#8AB4F8' : '#163A4A' }}>
-                          {coin.symbol} <strong>{formatPercent(val.coinPct)}</strong>
+                        <span className={val.spreadPct >= 0 ? 'ohlc-pos' : 'ohlc-neg'}>
+                          {entry.label} <strong>{formatPercent(val.spreadPct)}</strong>
                         </span>
                         <span className="muted-value">
-                          BTC <strong>{formatPercent(val.btcPct)}</strong>
-                        </span>
-                        <span className={val.spreadPct >= 0 ? 'ohlc-pos' : 'ohlc-neg'}>
-                          vs BTC <strong>{formatPercent(val.spreadPct)}</strong>
+                          ({coin.symbol} {formatPercent(val.coinPct)} / BTC {formatPercent(val.btcPct)})
                         </span>
                       </React.Fragment>
                     );
@@ -1481,40 +1511,72 @@ export default function CoinDetailPage({
         const canVote = Boolean(isOwner && onVoteCoin && !isSavingVote);
         const scoreTooltip = `Today: ${today.score > 0 ? `+${today.score}` : today.score} · Total Wishlist Score: ${totalScore > 0 ? `+${totalScore}` : totalScore} (${totalLikes} like / ${totalDislikes} dislike)`;
         return (
-          <aside className="coin-vote-dock" aria-label="Coin wishlist voting">
-            <button
-              type="button"
-              className={`coin-vote-btn is-like ${today.likes > 0 ? 'is-voted-today' : ''}`}
-              disabled={!canVote}
-              onClick={() => onVoteCoin?.(coin, 'like')}
-              title={isOwner ? (today.likes > 0 ? "Click again to undo today's like" : 'Like today (+1)') : 'Owner only'}
-              aria-label={`Like ${coin.symbol} today (${today.likes})`}
-              aria-pressed={today.likes > 0}
-            >
-              <ThumbsUp size={17} />
-              <span className="coin-vote-count">{today.likes}</span>
-            </button>
+          <>
+            <aside className="coin-vote-dock" aria-label="Coin wishlist voting">
+              <button
+                type="button"
+                className={`coin-vote-btn is-like ${today.likes > 0 ? 'is-voted-today' : ''}`}
+                disabled={!canVote}
+                onClick={() => onVoteCoin?.(coin, 'like')}
+                title={isOwner ? (today.likes > 0 ? "Click again to undo today's like" : 'Like today (+1)') : 'Owner only'}
+                aria-label={`Like ${coin.symbol} today (${today.likes})`}
+                aria-pressed={today.likes > 0}
+              >
+                <ThumbsUp size={17} />
+                <span className="coin-vote-count">{today.likes}</span>
+              </button>
 
-            <span
-              className={`coin-vote-score ${today.score > 0 ? 'is-positive' : today.score < 0 ? 'is-negative' : 'is-neutral'}`}
-              title={scoreTooltip}
-            >
-              {today.score > 0 ? `+${today.score}` : today.score}
-            </span>
+              <span
+                className={`coin-vote-score ${today.score > 0 ? 'is-positive' : today.score < 0 ? 'is-negative' : 'is-neutral'}`}
+                title={scoreTooltip}
+              >
+                {today.score > 0 ? `+${today.score}` : today.score}
+              </span>
 
-            <button
-              type="button"
-              className={`coin-vote-btn is-dislike ${today.dislikes > 0 ? 'is-voted-today' : ''}`}
-              disabled={!canVote}
-              onClick={() => onVoteCoin?.(coin, 'dislike')}
-              title={isOwner ? (today.dislikes > 0 ? "Click again to undo today's dislike" : 'Dislike today (+1)') : 'Owner only'}
-              aria-label={`Dislike ${coin.symbol} today (${today.dislikes})`}
-              aria-pressed={today.dislikes > 0}
-            >
-              <ThumbsDown size={17} />
-              <span className="coin-vote-count">{today.dislikes}</span>
-            </button>
-          </aside>
+              <button
+                type="button"
+                className={`coin-vote-btn is-dislike ${today.dislikes > 0 ? 'is-voted-today' : ''}`}
+                disabled={!canVote}
+                onClick={() => onVoteCoin?.(coin, 'dislike')}
+                title={isOwner ? (today.dislikes > 0 ? "Click again to undo today's dislike" : 'Dislike today (+1)') : 'Owner only'}
+                aria-label={`Dislike ${coin.symbol} today (${today.dislikes})`}
+                aria-pressed={today.dislikes > 0}
+              >
+                <ThumbsDown size={17} />
+                <span className="coin-vote-count">{today.dislikes}</span>
+              </button>
+            </aside>
+
+            {(prevCoin || nextCoin) && onNavigateCoin && (
+              <nav className="coin-nav-dock" aria-label="Navigate coins">
+                <button
+                  type="button"
+                  className="coin-nav-dock-btn"
+                  disabled={!prevCoin}
+                  onClick={() => prevCoin && onNavigateCoin(prevCoin)}
+                  title={prevCoin ? `Previous: ${prevCoin.symbol} (←)` : 'First coin in list'}
+                  aria-label="Previous coin"
+                >
+                  <ChevronLeft size={17} />
+                </button>
+                {coinPositionLabel && (
+                  <span className="coin-nav-dock-pos" title="Position in list (← / →)">
+                    {coinPositionLabel}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="coin-nav-dock-btn"
+                  disabled={!nextCoin}
+                  onClick={() => nextCoin && onNavigateCoin(nextCoin)}
+                  title={nextCoin ? `Next: ${nextCoin.symbol} (→)` : 'Last coin in list'}
+                  aria-label="Next coin"
+                >
+                  <ChevronRight size={17} />
+                </button>
+              </nav>
+            )}
+          </>
         );
       })()}
     </div>

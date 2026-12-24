@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { computeRelativePerformance } from './btcComparison.js';
+import { computeRelativePerformance, computeRollingVsBtc } from './btcComparison.js';
 
 const DAY = 86400;
 const BASE_TIME = Math.floor(Date.UTC(2026, 10, 1) / 1000);
@@ -81,4 +81,23 @@ test('computeRelativePerformance returns null for short or unaligned arrays', ()
     ),
     null,
   );
+});
+
+test('computeRollingVsBtc computes rolling 14D outperformance spread vs BTC', () => {
+  // 20 daily candles: coin rises +25% over 14 days (100 -> 125 at day 14), BTC rises +10% (100 -> 110 at day 14)
+  const coinCandles = Array.from({ length: 20 }, (_, i) => ({
+    time: BASE_TIME + i * DAY,
+    close: i === 14 ? 125 : i === 19 ? 90 : 100,
+  }));
+  const btcCandles = Array.from({ length: 20 }, (_, i) => ({
+    time: BASE_TIME + i * DAY,
+    close: i === 14 ? 110 : i === 19 ? 105 : 100,
+  }));
+
+  const res = computeRollingVsBtc(coinCandles, btcCandles, { lookbackDays: 14, isDaily: true });
+  assert.ok(res);
+  assert.equal(res.windowLabel, '14D');
+  assert.equal(res.spreadSeries.length, 6); // days 14..19
+  assert.ok(Math.abs(res.spreadSeries[0].value - 15) < 1e-9); // +25% - +10% = +15%
+  assert.ok(Math.abs(res.spreadSeries[5].value - (-15)) < 1e-9); // -10% - +5% = -15%
 });

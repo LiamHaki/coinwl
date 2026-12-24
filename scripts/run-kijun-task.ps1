@@ -18,7 +18,27 @@ if ($now.TimeOfDay -lt $dailyStart) {
   exit 0
 }
 
-"[$($now.ToString('o'))] Starting Kijun scan." | Add-Content -LiteralPath $logPath
+$maxNetworkRetries = 20
+$networkRetryDelaySeconds = 15
+$supabaseHost = 'bimczreuicrybkclefrp.supabase.co'
+$networkReady = $false
+for ($attempt = 1; $attempt -le $maxNetworkRetries; $attempt++) {
+  try {
+    $null = [System.Net.Dns]::GetHostAddresses($supabaseHost)
+    $networkReady = $true
+    break
+  } catch {
+    "[$((Get-Date).ToString('o'))] Waiting for network ($attempt/$maxNetworkRetries)..." |
+      Add-Content -LiteralPath $logPath
+    Start-Sleep -Seconds $networkRetryDelaySeconds
+  }
+}
+if (-not $networkReady) {
+  "[$((Get-Date).ToString('o'))] Network check timed out after $maxNetworkRetries attempts; proceeding anyway." |
+    Add-Content -LiteralPath $logPath
+}
+
+"[$((Get-Date).ToString('o'))] Starting Kijun scan." | Add-Content -LiteralPath $logPath
 $previousErrorAction = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
 try {

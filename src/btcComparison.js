@@ -89,3 +89,122 @@ export function computeRelativePerformance(
     },
   };
 }
+
+/**
+ * Rolling N-day Relative Strength vs BTC:
+ * At each candle t, computes:
+ *   coinPct = ((coinClose_t - coinClose_{t - lookbackDays}) / coinClose_{t - lookbackDays}) * 100
+ *   btcPct  = ((btcClose_t  - btcClose_{t - lookbackDays})  / btcClose_{t - lookbackDays})  * 100
+ *   spreadPct = coinPct - btcPct
+ * Above 0% = outperforming BTC over the rolling 14D window; below 0% = underperforming BTC.
+ */
+export function computeRollingVsBtc(
+  coinCandles,
+  btcCandles,
+  { lookbackDays = 14, isDaily = true } = {},
+) {
+  if (!Array.isArray(coinCandles) || !Array.isArray(btcCandles)) return null;
+  if (coinCandles.length < 2 || btcCandles.length < 2) return null;
+
+  const days = Math.max(1, Math.floor(Number(lookbackDays) || 14));
+  const btcByExactTime = new Map();
+  const btcByUtcDay = new Map();
+  for (const candle of btcCandles) {
+    if (!candle || !Number.isFinite(candle.time) || !Number.isFinite(candle.close) || candle.close <= 0) {
+      continue;
+    }
+    btcByExactTime.set(candle.time, candle.close);
+    if (isDaily) {
+      btcByUtcDay.set(Math.floor(candle.time / 86400), candle.close);
+    }
+  }
+
+  const aligned = [];
+  for (const candle of coinCandles) {
+    if (!candle || !Number.isFinite(candle.time)) continue;
+    if (!Number.isFinite(candle.close) || candle.close <= 0) continue;
+
+    let btcClose = btcByExactTime.get(candle.time);
+    if (!Number.isFinite(btcClose) && isDaily) {
+      btcClose = btcByUtcDay.get(Math.floor(candle.time / 86400));
+    }
+    if (!Number.isFinite(btcClose) || btcClose <= 0) continue;
+
+    aligned.push({
+      time: candle.time,
+      coinClose: candle.close,
+      btcClose,
+    });
+  }
+
+  aligned.sort((a, b) => a.time - b.time);
+  if (aligned.length < 2) return null;
+
+  const targetSpanSec = days * 86400;
+  const totalSpanSec = aligned[aligned.length - 1].time - aligned[0].time;
+  const approxStepSec = (aligned[aligned.length - 1].time - aligned[0].time) / (aligned.length - 1);
+
+  const spreadSeries = [];
+  const coinSeries = [];
+  const btcSeries = [];
+  const points = [];
+
+  if (totalSpanSec >= targetSpanSec && approxStepSec <= targetSpanSec) {
+    const maxAllowedGapSec = Math.max(targetSpanSec * 1.6, targetSpanSec + approxStepSec * 2);
+    let refIdx = 0;
+    for (let i = 1; i < aligned.length; i += 1) {
+      const targetTime = aligned[i].time - targetSpanSec;
+      while (refIdx + 1 < i && aligned[refIdx + 1].time <= targetTime) {
+        refIdx += 1;
+      }
+      const ref = aligned[refIdx];
+      if (ref.time > targetTime) continue;
+      if (aligned[i].time - ref.time > maxAllowedGapSec) continue;
+
+      const coinPct = ((aligned[i].coinClose - ref.coinClose) / ref.coinClose) * 100;
+      const btcPct = ((aligned[i].btcClose - ref.btcClose) / ref.btcClose) * 100;
+      const spreadPct = coinPct - btcPct;
+      const t = aligned[i].time;
+      spreadSeries.push({ time: t, value: spreadPct });
+      coinSeries.push({ time: t, value: coinPct });
+      btcSeries.push({ time: t, value: btcPct });
+      points.push({ time: t, coinPct, btcPct, spreadPct });
+    }
+
+    if (spreadSeries.length > 0) {
+      return {
+        spreadSeries,
+        coinSeries,
+        btcSeries,
+        points,
+        windowLabel: `${days}D`,
+      };
+    }
+  }
+
+  // Fallback when loaded intraday history is shorter than N days (e.g. 5m initial 1000 bars = 3.5 days)
+  // or when viewing Monthly candles where 1 bar > N days.
+  const fallbackBars = approxStepSec > targetSpanSec
+    ? 1
+    : Math.min(days, Math.max(1, Math.floor(aligned.length / 2)));
+  for (let i = fallbackBars; i < aligned.length; i += 1) {
+    const ref = aligned[i - fallbackBars];
+    const coinPct = ((aligned[i].coinClose - ref.coinClose) / ref.coinClose) * 100;
+    const btcPct = ((aligned[i].btcClose - ref.btcClose) / ref.btcClose) * 100;
+    const spreadPct = coinPct - btcPct;
+    const t = aligned[i].time;
+    spreadSeries.push({ time: t, value: spreadPct });
+    coinSeries.push({ time: t, value: coinPct });
+    btcSeries.push({ time: t, value: btcPct });
+    points.push({ time: t, coinPct, btcPct, spreadPct });
+  }
+
+  if (!spreadSeries.length) return null;
+  return {
+    spreadSeries,
+    coinSeries,
+    btcSeries,
+    points,
+    windowLabel: `${fallbackBars} bars`,
+  };
+}

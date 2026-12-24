@@ -21,6 +21,15 @@ export function getCoinVoteScore(vote) {
   return likes - dislikes;
 }
 
+export function computeSinceAddedPercent(currentPrice, firstLikedPrice) {
+  const cur = Number(currentPrice);
+  const entry = Number(firstLikedPrice);
+  if (!Number.isFinite(cur) || !Number.isFinite(entry) || cur <= 0 || entry <= 0) {
+    return null;
+  }
+  return ((cur - entry) / entry) * 100;
+}
+
 export function applyDailyVoteToggle(current, action, nowMs = Date.now()) {
   if (action !== 'like' && action !== 'dislike') return null;
 
@@ -115,12 +124,30 @@ export function getVotedCoinsList(votesByKey) {
     .sort(compareCoinVotes);
 }
 
+const FULL_VOTE_COLUMNS = 'market_key, symbol, name, provider, instrument, exchange, likes, dislikes, today_likes, today_dislikes, last_vote_date, last_vote_type, first_liked_price, updated_at';
+const BASE_VOTE_COLUMNS = 'market_key, symbol, name, provider, instrument, exchange, likes, dislikes, today_likes, today_dislikes, last_vote_date, last_vote_type, updated_at';
+
+function isMissingColumnError(error) {
+  if (!error) return false;
+  const code = String(error.code || '');
+  const message = String(error.message || '');
+  return code === '42703'
+    || code === 'PGRST204'
+    || /column .* does not exist|could not find .* column/i.test(message);
+}
+
 export async function fetchAllCoinVotes(supabaseClient) {
   if (!supabaseClient) return { votesByKey: {}, error: null };
 
-  const { data, error } = await supabaseClient
+  let { data, error } = await supabaseClient
     .from('coin_votes')
-    .select('market_key, symbol, name, provider, instrument, exchange, likes, dislikes, today_likes, today_dislikes, last_vote_date, last_vote_type, updated_at');
+    .select(FULL_VOTE_COLUMNS);
+
+  if (error && isMissingColumnError(error)) {
+    ({ data, error } = await supabaseClient
+      .from('coin_votes')
+      .select(BASE_VOTE_COLUMNS));
+  }
 
   if (error) {
     return { votesByKey: {}, error };
@@ -129,6 +156,7 @@ export async function fetchAllCoinVotes(supabaseClient) {
   const votesByKey = {};
   for (const row of data || []) {
     if (!row?.market_key) continue;
+    const entryPrice = Number(row.first_liked_price);
     votesByKey[row.market_key] = {
       market_key: row.market_key,
       symbol: row.symbol,
@@ -142,6 +170,7 @@ export async function fetchAllCoinVotes(supabaseClient) {
       today_dislikes: Number(row.today_dislikes) || 0,
       last_vote_date: row.last_vote_date || null,
       last_vote_type: row.last_vote_type || null,
+      first_liked_price: Number.isFinite(entryPrice) && entryPrice > 0 ? entryPrice : null,
       updated_at: row.updated_at,
     };
   }
@@ -158,6 +187,7 @@ export async function persistCoinVote(
     todayDislikes = 0,
     lastVoteDate = null,
     lastVoteType = null,
+    firstLikedPrice = null,
   },
 ) {
   if (!supabaseClient || !coin?.provider || !coin?.instrument) {
@@ -168,6 +198,8 @@ export async function persistCoinVote(
   const safeDislikes = Math.max(0, Math.floor(Number(dislikes) || 0));
   const safeTodayLikes = Math.max(0, Math.floor(Number(todayLikes) || 0));
   const safeTodayDislikes = Math.max(0, Math.floor(Number(todayDislikes) || 0));
+  const entryPriceNum = Number(firstLikedPrice);
+  const safeEntryPrice = Number.isFinite(entryPriceNum) && entryPriceNum > 0 ? entryPriceNum : null;
   const marketKey = `${coin.provider}:${coin.instrument}`;
 
   if (safeLikes === 0 && safeDislikes === 0) {
@@ -178,7 +210,7 @@ export async function persistCoinVote(
     return { row: null, error: error || null };
   }
 
-  const row = {
+  const baseRow = {
     market_key: marketKey,
     symbol: coin.symbol,
     name: coin.name || coin.symbol,
@@ -194,9 +226,24 @@ export async function persistCoinVote(
     updated_at: new Date().toISOString(),
   };
 
-  const { error } = await supabaseClient
+  const row = {
+    ...baseRow,
+    first_liked_price: safeEntryPrice,
+  };
+
+  let { error } = await supabaseClient
     .from('coin_votes')
     .upsert(row, { onConflict: 'market_key' });
+
+  if (error && isMissingColumnError(error)) {
+    ({ error } = await supabaseClient
+      .from('coin_votes')
+      .upsert(baseRow, { onConflict: 'market_key' }));
+    return {
+      row: error ? null : { ...baseRow, first_liked_price: null },
+      error: error || null,
+    };
+  }
 
   return { row: error ? null : row, error: error || null };
 }

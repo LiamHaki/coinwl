@@ -1,10 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { calculateKijun, isBullishKijunCross } from '../src/kijun.js';
+import { calculateKijun, isBullishKijunCross, isKijunIgnitionCandle } from '../src/kijun.js';
 import { fetchMarketUniverse } from '../src/marketUniverse.js';
+import { computeDailyScreenerMetrics } from '../src/screener.js';
 
 const DAY_MILLISECONDS = 24 * 60 * 60 * 1000;
-const KLINE_LIMIT = 35;
+const KLINE_LIMIT = 80;
 const MARKET_PAGE_SIZE = 500;
 const SIGNAL_BATCH_SIZE = 250;
 const SCAN_CONCURRENCY = 6;
@@ -177,14 +178,22 @@ export async function scanMarket(market, asOfMs, fetchImplementation = fetch) {
       && previousCandle.volume > 0
       ? ((latestCandle.volume - previousCandle.volume) / previousCandle.volume) * 100
       : null;
+    const screenerMetrics = computeDailyScreenerMetrics(candles, kijunValue);
 
     return {
       status: isBullishKijunCross(candles) ? 'yes' : 'no',
+      is_ignition: isKijunIgnitionCandle(candles),
       kijun_value: kijunValue,
       candle_open: latestCandle.open,
       candle_low: latestCandle.low,
       candle_close: latestCandle.close,
       volume_change_24h: volumeChange24h,
+      _return14d: screenerMetrics.return14d,
+      dist_kijun_pct: screenerMetrics.dist_kijun_pct,
+      atr_ratio_14_60: screenerMetrics.atr_ratio_14_60,
+      range_30d_pct: screenerMetrics.range_30d_pct,
+      pos_60d_pct: screenerMetrics.pos_60d_pct,
+      cmf_14: screenerMetrics.cmf_14,
       error_code: null,
     };
   } catch (error) {
@@ -217,7 +226,24 @@ export async function scanMarkets(markets, asOfMs, {
     }
   }));
 
-  return results;
+  const btcReference = results.find(
+    (item) => item?.provider === 'binance-spot' && item?.instrument === 'BTCUSDT' && Number.isFinite(item._return14d),
+  ) ?? results.find(
+    (item) => String(item?.symbol || '').trim().toUpperCase() === 'BTC' && Number.isFinite(item?._return14d),
+  );
+  const btcReturn14d = Number.isFinite(btcReference?._return14d) ? btcReference._return14d : null;
+
+  return results.map((item) => {
+    const { _return14d, ...rest } = item;
+    if (rest.status === 'unavailable') return rest;
+    const rsBtc14d = Number.isFinite(_return14d) && Number.isFinite(btcReturn14d)
+      ? _return14d - btcReturn14d
+      : null;
+    return {
+      ...rest,
+      rs_btc_14d: rsBtc14d,
+    };
+  });
 }
 
 function getSupabaseCredentials() {
@@ -366,8 +392,10 @@ async function deleteRunSignals(url, serviceRoleKey, runId, fetchImplementation)
 }
 
 async function writeSignals(url, serviceRoleKey, runId, results, fetchImplementation) {
+  let includeScreenerColumns = true;
   for (let offset = 0; offset < results.length; offset += SIGNAL_BATCH_SIZE) {
-    const rows = results.slice(offset, offset + SIGNAL_BATCH_SIZE).map((result) => ({
+    const slice = results.slice(offset, offset + SIGNAL_BATCH_SIZE);
+    const buildRows = (withScreener) => slice.map((result) => ({
       run_id: runId,
       provider: result.provider,
       instrument: result.instrument,
@@ -377,14 +405,36 @@ async function writeSignals(url, serviceRoleKey, runId, results, fetchImplementa
       candle_low: result.candle_low ?? null,
       candle_close: result.candle_close ?? null,
       volume_change_24h: result.volume_change_24h ?? null,
+      is_ignition: result.is_ignition ?? null,
+      ...(withScreener ? {
+        rs_btc_14d: result.rs_btc_14d ?? null,
+        dist_kijun_pct: result.dist_kijun_pct ?? null,
+        atr_ratio_14_60: result.atr_ratio_14_60 ?? null,
+        range_30d_pct: result.range_30d_pct ?? null,
+        pos_60d_pct: result.pos_60d_pct ?? null,
+        cmf_14: result.cmf_14 ?? null,
+      } : {}),
       error_code: result.error_code,
     }));
     const params = new URLSearchParams({ on_conflict: 'run_id,provider,instrument' });
-    await supabaseRequest(url, serviceRoleKey, `market_kijun_signals?${params}`, {
-      method: 'POST',
-      headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
-      body: JSON.stringify(rows),
-    }, fetchImplementation);
+    try {
+      await supabaseRequest(url, serviceRoleKey, `market_kijun_signals?${params}`, {
+        method: 'POST',
+        headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+        body: JSON.stringify(buildRows(includeScreenerColumns)),
+      }, fetchImplementation);
+    } catch (error) {
+      if (includeScreenerColumns && error?.status === 400) {
+        includeScreenerColumns = false;
+        await supabaseRequest(url, serviceRoleKey, `market_kijun_signals?${params}`, {
+          method: 'POST',
+          headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
+          body: JSON.stringify(buildRows(false)),
+        }, fetchImplementation);
+      } else {
+        throw error;
+      }
+    }
   }
 }
 
