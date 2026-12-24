@@ -33,7 +33,7 @@ import { seedCoins } from './data/seedCoins';
 import { supabase } from './lib/supabase';
 import { fetchMarketUniverse } from './marketUniverse';
 import { fetchMarketPrices } from './marketPrices';
-import { fetchMarketCaps, getCoinMarketCap } from './marketCaps';
+import { fetchMarketCaps, getCoinMarketCap, getCoinMarketStats } from './marketCaps';
 import {
   applyDailyVoteToggle,
   compareCoinVotes,
@@ -1681,6 +1681,13 @@ function App() {
           const rightHasValue = Number.isFinite(rightValue);
           if (leftHasValue !== rightHasValue) return leftHasValue ? -1 : 1;
           comparison = leftHasValue ? leftValue - rightValue : left.symbol.localeCompare(right.symbol);
+        } else if (sortBy === 'change7d') {
+          const leftValue = getCoinMarketStats(left.symbol)?.change7d;
+          const rightValue = getCoinMarketStats(right.symbol)?.change7d;
+          const leftHasValue = Number.isFinite(leftValue);
+          const rightHasValue = Number.isFinite(rightValue);
+          if (leftHasValue !== rightHasValue) return leftHasValue ? -1 : 1;
+          comparison = leftHasValue ? leftValue - rightValue : left.symbol.localeCompare(right.symbol);
         } else if (sortBy === 'marketCap') {
           const leftValue = getCoinMarketCap(left.symbol, marketCaps);
           const rightValue = getCoinMarketCap(right.symbol, marketCaps);
@@ -1801,6 +1808,13 @@ function App() {
         } else if (sortBy === 'volumeChange24h' || WYCKOFF_SIGNAL_SORT_KEYS.has(sortBy)) {
           const leftValue = activeKijunSignals[getKijunSignalKey(left)]?.[sortBy];
           const rightValue = activeKijunSignals[getKijunSignalKey(right)]?.[sortBy];
+          const leftHasValue = Number.isFinite(leftValue);
+          const rightHasValue = Number.isFinite(rightValue);
+          if (leftHasValue !== rightHasValue) return leftHasValue ? -1 : 1;
+          comparison = leftHasValue ? leftValue - rightValue : left.symbol.localeCompare(right.symbol);
+        } else if (sortBy === 'change7d') {
+          const leftValue = getCoinMarketStats(left.symbol)?.change7d;
+          const rightValue = getCoinMarketStats(right.symbol)?.change7d;
           const leftHasValue = Number.isFinite(leftValue);
           const rightHasValue = Number.isFinite(rightValue);
           if (leftHasValue !== rightHasValue) return leftHasValue ? -1 : 1;
@@ -2407,6 +2421,7 @@ function App() {
             ticker={selectedCoinTicker}
             kijunSignal={selectedCoinKijunSignal}
             marketCap={selectedCoin ? getCoinMarketCap(selectedCoin.symbol, marketCaps) : null}
+            marketStats={selectedCoin ? getCoinMarketStats(selectedCoin.symbol) : null}
             theme={theme}
             onBack={closeCoinDetail}
             CoinAvatar={CoinAvatar}
@@ -2812,11 +2827,11 @@ function App() {
                   <th>ASSET</th>
                   <th><button type="button" className="sort-heading" onClick={() => changeSort('price')}>PRICE <ChevronDown size={12} /></button></th>
                   <th><button type="button" className="sort-heading" onClick={() => changeSort('change')}>24H <ChevronDown size={12} /></button></th>
-                  <th title={KIJUN_SIGNAL_DESCRIPTION}>KJ Today</th>
-                  <th title={ABOVE_KIJUN_DESCRIPTION}>Above KJ</th>
+                  <th title="7-day price change from CoinPaprika"><button type="button" className="sort-heading" onClick={() => changeSort('change7d')}>7D <ChevronDown size={12} /></button></th>
                   <th><button type="button" className="sort-heading" onClick={() => changeSort('volume')}>24H VOLUME <ChevronDown size={12} /></button></th>
                   <th title="Volume change between the latest closed 1D candle and the previous 1D candle"><button type="button" className="sort-heading" onClick={() => changeSort('volumeChange24h')}>Volume (24h%) <ChevronDown size={12} /></button></th>
                   <th><button type="button" className="sort-heading" onClick={() => changeSort('marketCap')}>MARKET CAP <ChevronDown size={12} /></button></th>
+                  <th title={ABOVE_KIJUN_DESCRIPTION}>Above KJ</th>
                   {renderWyckoffMetricHeaders(visibleWyckoffColumns, changeSort)}
                   {activeTab === 'conviction' && (
                     <>
@@ -2876,15 +2891,16 @@ function App() {
                           {ticker ? formatPercent(ticker.change) : '—'}
                         </span>
                       </td>
-                      <td className="kijun-cell">
-                        {isStablecoinMarket(coin)
-                          ? <span className="kijun-signal kijun-signal-neutral" title="Stablecoin excluded from Kijun signals">—</span>
-                          : <KijunSignal signal={activeKijunSignals[getKijunSignalKey(coin)]} />}
-                      </td>
-                      <td className="kijun-cell">
-                        {isStablecoinMarket(coin)
-                          ? <span className="kijun-signal kijun-signal-neutral" title="Stablecoin excluded from Kijun signals">—</span>
-                          : <AboveKijunSignal signal={activeKijunSignals[getKijunSignalKey(coin)]} />}
+                      <td>
+                        {(() => {
+                          const change7d = getCoinMarketStats(coin.symbol)?.change7d;
+                          if (!Number.isFinite(change7d)) return <span className="change-pill change-neutral">—</span>;
+                          return (
+                            <span className={`change-pill ${change7d >= 0 ? 'change-positive' : 'change-negative'}`}>
+                              {formatPercent(change7d)}
+                            </span>
+                          );
+                        })()}
                       </td>
                       <td className="volume-cell">{ticker ? formatCompact(ticker.volume) : <span className="muted-value">—</span>}</td>
                       <td>
@@ -2903,6 +2919,11 @@ function App() {
                           const mcap = getCoinMarketCap(coin.symbol, marketCaps);
                           return mcap !== null ? formatCompact(mcap) : <span className="muted-value">—</span>;
                         })()}
+                      </td>
+                      <td className="kijun-cell">
+                        {isStablecoinMarket(coin)
+                          ? <span className="kijun-signal kijun-signal-neutral" title="Stablecoin excluded from Kijun signals">—</span>
+                          : <AboveKijunSignal signal={activeKijunSignals[getKijunSignalKey(coin)]} />}
                       </td>
                       {renderWyckoffMetricCells(activeKijunSignals[getKijunSignalKey(coin)], visibleWyckoffColumns)}
                       {activeTab === 'conviction' && (
@@ -3090,11 +3111,11 @@ function App() {
                   <th>ASSET</th>
                   <th><button type="button" className="sort-heading" onClick={() => changeSort('price')}>LAST PRICE <ChevronDown size={12} /></button></th>
                   <th><button type="button" className="sort-heading" onClick={() => changeSort('change')}>24H <ChevronDown size={12} /></button></th>
-                  <th title={KIJUN_SIGNAL_DESCRIPTION}>KJ Today</th>
-                  <th title={ABOVE_KIJUN_DESCRIPTION}>Above KJ</th>
+                  <th title="7-day price change from CoinPaprika"><button type="button" className="sort-heading" onClick={() => changeSort('change7d')}>7D <ChevronDown size={12} /></button></th>
                   <th><button type="button" className="sort-heading" onClick={() => changeSort('volume')}>24H VOLUME <ChevronDown size={12} /></button></th>
                   <th title="Volume change between the latest closed 1D candle and the previous 1D candle"><button type="button" className="sort-heading" onClick={() => changeSort('volumeChange24h')}>Volume (24h%) <ChevronDown size={12} /></button></th>
                   <th><button type="button" className="sort-heading" onClick={() => changeSort('marketCap')}>MARKET CAP <ChevronDown size={12} /></button></th>
+                  <th title={ABOVE_KIJUN_DESCRIPTION}>Above KJ</th>
                   {renderWyckoffMetricHeaders(visibleWyckoffColumns, changeSort)}
                   {isOwner && <th className="action-heading"><span className="sr-only">Actions</span></th>}
                 </tr>
@@ -3145,15 +3166,16 @@ function App() {
                           {ticker ? formatPercent(ticker.change) : '—'}
                         </span>
                       </td>
-                      <td className="kijun-cell">
-                        {isStablecoinMarket(market)
-                          ? <span className="kijun-signal kijun-signal-neutral" title="Stablecoin excluded from Kijun signals">—</span>
-                          : <KijunSignal signal={activeKijunSignals[getKijunSignalKey(market)]} />}
-                      </td>
-                      <td className="kijun-cell">
-                        {isStablecoinMarket(market)
-                          ? <span className="kijun-signal kijun-signal-neutral" title="Stablecoin excluded from Kijun signals">—</span>
-                          : <AboveKijunSignal signal={activeKijunSignals[getKijunSignalKey(market)]} />}
+                      <td>
+                        {(() => {
+                          const change7d = getCoinMarketStats(market.symbol)?.change7d;
+                          if (!Number.isFinite(change7d)) return <span className="change-pill change-neutral">—</span>;
+                          return (
+                            <span className={`change-pill ${change7d >= 0 ? 'change-positive' : 'change-negative'}`}>
+                              {formatPercent(change7d)}
+                            </span>
+                          );
+                        })()}
                       </td>
                       <td className="volume-cell">{ticker ? formatCompact(ticker.volume) : <span className="muted-value">—</span>}</td>
                       <td>
@@ -3172,6 +3194,11 @@ function App() {
                           const mcap = getCoinMarketCap(market.symbol, marketCaps);
                           return mcap !== null ? formatCompact(mcap) : <span className="muted-value">—</span>;
                         })()}
+                      </td>
+                      <td className="kijun-cell">
+                        {isStablecoinMarket(market)
+                          ? <span className="kijun-signal kijun-signal-neutral" title="Stablecoin excluded from Kijun signals">—</span>
+                          : <AboveKijunSignal signal={activeKijunSignals[getKijunSignalKey(market)]} />}
                       </td>
                       {renderWyckoffMetricCells(activeKijunSignals[getKijunSignalKey(market)], visibleWyckoffColumns)}
                       {isOwner && (

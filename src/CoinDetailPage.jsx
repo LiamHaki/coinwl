@@ -126,6 +126,15 @@ function computeKijunSeries(candles, period = 26) {
   return points;
 }
 
+function formatTokenSupply(value) {
+  if (!Number.isFinite(value) || value <= 0) return '—';
+  if (value >= 1_000_000_000_000) return `${(value / 1_000_000_000_000).toFixed(2)}T`;
+  if (value >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(2)}B`;
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`;
+  if (value >= 1_000) return `${(value / 1_000).toFixed(2)}K`;
+  return value.toLocaleString('en-US', { maximumFractionDigits: 2 });
+}
+
 function formatCandleTime(timeSec, isDaily) {
   if (!Number.isFinite(timeSec)) return '';
   const date = new Date(timeSec * 1000);
@@ -154,6 +163,7 @@ export default function CoinDetailPage({
   isOwner = false,
   accessToken = '',
   marketCap = null,
+  marketStats = null,
   coinVote = null,
   onVoteCoin = null,
   isSavingVote = false,
@@ -1104,47 +1114,116 @@ export default function CoinDetailPage({
       </section>
 
       <section className="stats-grid coin-detail-stats" aria-label="Coin summary">
-        <article className="stat-card">
-          <div className="stat-top"><span className="stat-label">MARKET CAP</span></div>
-          <div className="stat-value">{Number.isFinite(marketCap) ? formatCompact(marketCap) : '—'}</div>
-          <div className="stat-foot">
-            <span className="stat-foot-dot" />
-            {coin.market_cap_rank ? `Rank #${coin.market_cap_rank} · Live market cap` : 'Live market cap'}
-          </div>
-        </article>
-
-        <article className="stat-card">
-          <div className="stat-top"><span className="stat-label">CURRENT PRICE</span></div>
-          <div className="stat-value">{Number.isFinite(currentPrice) ? formatPrice(currentPrice) : '—'}</div>
-          <div className="stat-foot">
-            <span className="stat-foot-dot dot-green" /> Live from {coin.exchange}
-          </div>
-        </article>
-
         {(() => {
           const change24h = Number.isFinite(ticker?.change) ? ticker.change : null;
           const is24hPositive = (change24h ?? 0) >= 0;
+          const volume24h = ticker && Number.isFinite(ticker.volume) ? ticker.volume : null;
+          const mcapChange24h = Number.isFinite(marketStats?.marketCapChange24h)
+            ? marketStats.marketCapChange24h
+            : null;
+          const isMcapChangePos = (mcapChange24h ?? 0) >= 0;
+          const displayRank = coin.market_cap_rank || marketStats?.rank || null;
+          const supplyCap = marketStats?.maxSupply ?? marketStats?.totalSupply ?? null;
+          const supplyCapLabel = marketStats?.maxSupply ? 'max' : (marketStats?.totalSupply ? 'total' : '');
+          const fdv = (supplyCap && Number.isFinite(currentPrice) && currentPrice > 0)
+            ? supplyCap * currentPrice
+            : (marketStats?.fdv ?? null);
+          const mcapToFdv = (Number.isFinite(marketCap) && marketCap > 0 && Number.isFinite(fdv) && fdv > 0)
+            ? marketCap / fdv
+            : null;
+          const volToMcap = (Number.isFinite(volume24h) && volume24h >= 0 && Number.isFinite(marketCap) && marketCap > 0)
+            ? volume24h / marketCap
+            : null;
+          const circulatingSupply = marketStats?.circulatingSupply
+            ?? (Number.isFinite(marketCap) && Number.isFinite(currentPrice) && currentPrice > 0
+              ? marketCap / currentPrice
+              : null);
+          const supplyPct = (Number.isFinite(circulatingSupply) && Number.isFinite(supplyCap) && supplyCap > 0)
+            ? Math.min(100, Math.max(0, (circulatingSupply / supplyCap) * 100))
+            : null;
+
           return (
-            <article className="stat-card">
-              <div className="stat-top"><span className="stat-label">24H CHANGE</span></div>
-              <div className={`stat-value ${change24h === null ? '' : is24hPositive ? 'stat-value-green' : 'stat-value-red'}`}>
-                {change24h !== null ? formatPercent(change24h) : '—'}
-              </div>
-              <div className="stat-foot">
-                <span className={`stat-foot-dot ${change24h === null ? '' : is24hPositive ? 'dot-green' : 'dot-red'}`} />
-                24h price change
-              </div>
-            </article>
+            <>
+              <article className="stat-card">
+                <div className="stat-top"><span className="stat-label">MARKET CAP</span></div>
+                <div className="stat-value">{Number.isFinite(marketCap) ? formatCompact(marketCap) : '—'}</div>
+                <div className="stat-foot">
+                  {mcapChange24h !== null ? (
+                    <>
+                      <span className={`stat-foot-dot ${isMcapChangePos ? 'dot-green' : 'dot-red'}`} />
+                      <span className={isMcapChangePos ? 'ohlc-pos' : 'ohlc-neg'}>
+                        {formatPercent(mcapChange24h)} (24h)
+                      </span>
+                      {displayRank ? <span>· #{displayRank}</span> : null}
+                    </>
+                  ) : (
+                    <>
+                      <span className="stat-foot-dot" />
+                      {displayRank ? `Rank #${displayRank} · Live market cap` : 'Live market cap'}
+                    </>
+                  )}
+                </div>
+              </article>
+
+              <article className="stat-card">
+                <div className="stat-top"><span className="stat-label">FULLY DILUTED VALUATION</span></div>
+                <div className="stat-value">{Number.isFinite(fdv) ? formatCompact(fdv) : '—'}</div>
+                <div className="stat-foot">
+                  <span className="stat-foot-dot" />
+                  {mcapToFdv !== null ? `Mcap / FDV: ${mcapToFdv.toFixed(2)}` : 'FDV unavailable'}
+                </div>
+              </article>
+
+              <article className="stat-card">
+                <div className="stat-top"><span className="stat-label">CURRENT PRICE</span></div>
+                <div className="stat-value">{Number.isFinite(currentPrice) ? formatPrice(currentPrice) : '—'}</div>
+                <div className="stat-foot">
+                  <span className="stat-foot-dot dot-green" /> Live from {coin.exchange}
+                </div>
+              </article>
+
+              <article className="stat-card">
+                <div className="stat-top"><span className="stat-label">24H CHANGE</span></div>
+                <div className={`stat-value ${change24h === null ? '' : is24hPositive ? 'stat-value-green' : 'stat-value-red'}`}>
+                  {change24h !== null ? formatPercent(change24h) : '—'}
+                </div>
+                <div className="stat-foot">
+                  <span className={`stat-foot-dot ${change24h === null ? '' : is24hPositive ? 'dot-green' : 'dot-red'}`} />
+                  24h price change
+                </div>
+              </article>
+
+              <article className="stat-card">
+                <div className="stat-top"><span className="stat-label">24H VOLUME</span></div>
+                <div className="stat-value">{volume24h !== null ? formatCompact(volume24h) : '—'}</div>
+                <div className="stat-foot">
+                  <span className="stat-foot-dot" />
+                  {volToMcap !== null
+                    ? `Vol / M.Cap: ${volToMcap.toFixed(volToMcap < 1 ? 3 : 2)}`
+                    : 'Quote volume (24h)'}
+                </div>
+              </article>
+
+              <article className="stat-card">
+                <div className="stat-top"><span className="stat-label">CIRCULATING SUPPLY</span></div>
+                <div className="stat-value stat-value-supply">
+                  {Number.isFinite(circulatingSupply) ? `${formatTokenSupply(circulatingSupply)} ` : '—'}
+                  {Number.isFinite(circulatingSupply) && <span className="stat-unit">{coin.symbol}</span>}
+                </div>
+                {supplyPct !== null && (
+                  <div className="supply-progress-track" aria-label={`${Math.round(supplyPct)}% of ${supplyCapLabel} supply circulating`}>
+                    <div className="supply-progress-fill" style={{ width: `${supplyPct.toFixed(1)}%` }} />
+                  </div>
+                )}
+                <div className="stat-foot">
+                  {supplyPct !== null
+                    ? `${Math.round(supplyPct)}% of ${supplyCapLabel} ${formatTokenSupply(supplyCap)}`
+                    : (Number.isFinite(circulatingSupply) ? 'No max supply cap' : 'Supply unavailable')}
+                </div>
+              </article>
+            </>
           );
         })()}
-
-        <article className="stat-card">
-          <div className="stat-top"><span className="stat-label">24H VOLUME</span></div>
-          <div className="stat-value">{ticker && Number.isFinite(ticker.volume) ? formatCompact(ticker.volume) : '—'}</div>
-          <div className="stat-foot">
-            <span className="stat-foot-dot" /> Quote volume (24h)
-          </div>
-        </article>
       </section>
 
       <div className="detail-tabs" role="tablist" aria-label="Coin analysis views">
@@ -1178,7 +1257,7 @@ export default function CoinDetailPage({
         id="coin-panel-fa"
         role="tabpanel"
         aria-labelledby="coin-tab-fa"
-        className="detail-tab-panel"
+        className="detail-tab-panel coin-fa-split"
         hidden={activeTab !== 'fa'}
       >
         <section className="watchlist-panel coin-chart-panel">
@@ -1470,21 +1549,21 @@ export default function CoinDetailPage({
         </div>
       </section>
 
-      <CoinTimelineSection
-        coin={coin}
-        candles={candles}
-        events={events}
-        isLoadingEvents={isLoadingEvents}
-        eventsError={eventsError}
-        activeFilter={eventFilter}
-        onFilterChange={setEventFilter}
-        selectedEventId={selectedEventId}
-        hoveredEventId={hoveredEventId}
-        onSelectEvent={handleSelectEventFromTimeline}
-        onHoverEvent={setHoveredEventId}
-        onRefreshEvents={() => loadTreeNews(true)}
-        focusScrollNonce={focusScrollNonce}
-      />
+      <div className="coin-timeline-slot">
+        <CoinTimelineSection
+          coin={coin}
+          candles={candles}
+          events={events}
+          isLoadingEvents={isLoadingEvents}
+          eventsError={eventsError}
+          selectedEventId={selectedEventId}
+          hoveredEventId={hoveredEventId}
+          onSelectEvent={handleSelectEventFromTimeline}
+          onHoverEvent={setHoveredEventId}
+          onRefreshEvents={() => loadTreeNews(true)}
+          focusScrollNonce={focusScrollNonce}
+        />
+      </div>
       </div>
 
       {activeTab === 'onchain' && (

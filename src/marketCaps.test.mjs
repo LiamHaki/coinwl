@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   fetchMarketCaps,
   getCoinMarketCap,
+  getCoinMarketStats,
   normalizeMarketCapSymbol,
 } from './marketCaps.js';
 
@@ -62,4 +63,40 @@ test('fetchMarketCaps falls back to CoinGecko when CoinPaprika fails', async () 
   assert.equal(calls.length, 2);
   assert.equal(caps.BTC, 940_000_000_000);
   assert.equal(caps.SOL, 35_000_000_000);
+});
+
+test('getCoinMarketStats exposes FDV, supply, rank, and 24h market cap change from CoinPaprika rows', async () => {
+  await fetchMarketCaps({
+    bypassCache: true,
+    fetchImplementation: async () => ({
+      ok: true,
+      json: async () => [
+        {
+          symbol: 'SENT',
+          rank: 120,
+          total_supply: 34_360_000_000,
+          max_supply: 34_360_000_000,
+          quotes: {
+            USD: {
+              price: 0.0281912,
+              market_cap: 204_050_000,
+              market_cap_change_24h: 3.35,
+              percent_change_7d: 12.4,
+            },
+          },
+        },
+      ],
+    }),
+  });
+
+  const stats = getCoinMarketStats('SENT');
+  assert.ok(stats);
+  assert.equal(stats.rank, 120);
+  assert.equal(stats.marketCap, 204_050_000);
+  assert.equal(stats.marketCapChange24h, 3.35);
+  assert.equal(stats.change7d, 12.4);
+  assert.equal(stats.maxSupply, 34_360_000_000);
+  assert.equal(stats.totalSupply, 34_360_000_000);
+  assert.ok(stats.circulatingSupply > 7_000_000_000 && stats.circulatingSupply < 7_500_000_000);
+  assert.ok(stats.fdv > 960_000_000 && stats.fdv < 975_000_000);
 });
