@@ -174,9 +174,15 @@ export function filterTreeNewsItems(
   const minMs = nowMs - LOOKBACK_DAYS * DAY_MS;
   const maxMs = nowMs + DAY_MS;
 
-  const nameRe = cleanName.length >= 3 ? new RegExp(`\\b${escapeRegex(cleanName)}\\b`, 'i') : null;
+  const isMultiWordName = /\s/.test(cleanName);
+  const nameRe = cleanName.length >= 4 && cleanName.toUpperCase() !== targetSymbol
+    ? (isMultiWordName
+      ? new RegExp(`\\b${escapeRegex(cleanName)}\\b`, 'i')
+      : new RegExp(`\\b${escapeRegex(cleanName[0].toUpperCase() + cleanName.slice(1))}\\b`))
+    : null;
   const cashtagRe = new RegExp(`\\$${escapeRegex(targetSymbol)}\\b`, 'i');
-  const symbolRe = targetSymbol.length >= 3 ? new RegExp(`\\b${escapeRegex(targetSymbol)}\\b`, 'i') : null;
+  // Case-sensitive for plain ticker symbols so English words like "super"/"home"/"move" never match
+  const symbolRe = targetSymbol.length >= 3 ? new RegExp(`\\b${escapeRegex(targetSymbol)}\\b`) : null;
   const explicitBnbRe = /\bBNB\b/i;
 
   const byPrefix = new Map();

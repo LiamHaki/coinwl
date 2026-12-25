@@ -999,7 +999,7 @@ function App() {
   const [session, setSession] = useState(null);
   const [isOwner, setIsOwner] = useState(false);
   const [search, setSearch] = useState('');
-  const [sortBy, setSortBy] = useState('volume');
+  const [sortBy, setSortBy] = useState('marketCap');
   const [sortDirection, setSortDirection] = useState('desc');
   const [page, setPage] = useState(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -1873,7 +1873,16 @@ function App() {
       setSortDirection((current) => current === 'asc' ? 'desc' : 'asc');
     } else {
       setSortBy(field);
-      setSortDirection(field === 'change' || field === 'conviction' || field === 'sinceAdded' ? 'desc' : 'asc');
+      setSortDirection(
+        field === 'change'
+          || field === 'change7d'
+          || field === 'volume'
+          || field === 'marketCap'
+          || field === 'conviction'
+          || field === 'sinceAdded'
+          ? 'desc'
+          : 'asc',
+      );
     }
   };
 
@@ -2299,7 +2308,7 @@ function App() {
               closeCoinDetail();
               setActiveNavTarget('market');
               setActiveTab('catalog');
-              setSortBy('volume');
+              setSortBy('marketCap');
               setSortDirection('desc');
               setPage(0);
               setSearch('');

@@ -186,3 +186,48 @@ test('fetchTreeNewsForCoin caches feed across calls and bypasses cache on forceR
   assert.equal(calls, 2);
   assert.equal(refreshed[0].id, 'tree_item_2');
 });
+
+test('filterTreeNewsItems avoids matching ordinary English words for ticker SUPER and keeps real matches', () => {
+  const items = [
+    {
+      _id: 'elon1',
+      title: 'Elon Musk (@elonmusk): Digital super intelligence will exceed almost all humans in 2027',
+      source: 'Twitter',
+      url: 'https://x.com/elonmusk/status/1',
+      time: NOW - HOUR,
+    },
+    {
+      _id: 'elon2',
+      title: 'Elon Musk (@elonmusk): Catching Super Heavy booster on the tower today',
+      source: 'Twitter',
+      url: 'https://x.com/elonmusk/status/2',
+      time: NOW - 2 * HOUR,
+    },
+    {
+      _id: 'vit1',
+      title: 'vitalik.eth (@VitalikButerin): Even if you could super-optimize the obfuscation protocol here',
+      source: 'Twitter',
+      url: 'https://x.com/VitalikButerin/status/3',
+      time: NOW - 3 * HOUR,
+    },
+    {
+      _id: 'real1',
+      title: 'SuperVerse launches a new gaming integration supporting $SUPER staking rewards',
+      source: 'Twitter',
+      url: 'https://x.com/SuperVerse/status/4',
+      time: NOW - 4 * HOUR,
+    },
+    {
+      _id: 'real2',
+      title: 'Upbit announces trading support for SUPER on KRW market',
+      source: 'Upbit',
+      url: 'https://upbit.com/notice/5',
+      time: NOW - 5 * HOUR,
+    },
+  ];
+
+  const results = filterTreeNewsItems(items, { symbol: 'SUPER', name: 'SUPER', nowMs: NOW });
+  assert.equal(results.length, 2);
+  assert.ok(results.some((r) => r.id === 'tree_real1'));
+  assert.ok(results.some((r) => r.id === 'tree_real2'));
+});

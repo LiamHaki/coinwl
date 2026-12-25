@@ -51,9 +51,25 @@ import {
 } from './chartIndicators';
 import TradingViewWidget from './TradingViewWidget';
 import {
+  deleteSupabaseCoinEvent,
+  fetchSupabaseCoinEvents,
   loadShowEventsPref,
+  pruneOldSupabaseCoinEvents,
   saveShowEventsPref,
+  sortEventsDesc,
+  summarizeCoinTimelineWithAI,
+  syncCoinTimelineWithAI,
+  upsertSupabaseCoinEvents,
 } from './coinEvents';
+import {
+  buildDefaultCoinSources,
+  coinSourcesToMetadata,
+  didXHandlesChange,
+  fetchCoinSources,
+  normalizeXHandles,
+  pickMaxTweetId,
+  upsertCoinSources,
+} from './coinSources';
 import { fetchTreeNewsForCoin } from './treeNews';
 import { getCoinVoteScore, getTodayVoteCounts } from './coinVotes';
 import CoinEventsOverlay from './CoinEventsOverlay';
@@ -187,6 +203,14 @@ export default function CoinDetailPage({
   const [events, setEvents] = useState([]);
   const [isLoadingEvents, setIsLoadingEvents] = useState(false);
   const [eventsError, setEventsError] = useState('');
+  const [coinSources, setCoinSources] = useState(null);
+  const [isSavingSources, setIsSavingSources] = useState(false);
+  const [isSyncingAI, setIsSyncingAI] = useState(false);
+  const [syncStatus, setSyncStatus] = useState(null);
+  const [hasSavedAiEvents, setHasSavedAiEvents] = useState(false);
+  const [timelineSummary, setTimelineSummary] = useState(null);
+  const [isSummarizingTimeline, setIsSummarizingTimeline] = useState(false);
+  const [summaryError, setSummaryError] = useState('');
   const [eventFilter, setEventFilter] = useState('all');
   const [selectedEventId, setSelectedEventId] = useState(null);
   const [hoveredEventId, setHoveredEventId] = useState(null);
@@ -235,6 +259,7 @@ export default function CoinDetailPage({
   const candlesRef = useRef([]);
   const requestIdRef = useRef(0);
   const eventsRequestIdRef = useRef(0);
+  const savedDbEventsRef = useRef([]);
   const isLoadingOlderRef = useRef(false);
   const hasMoreOlderRef = useRef(false);
   const shouldFitRef = useRef(true);
@@ -340,21 +365,40 @@ export default function CoinDetailPage({
     let cancelled = false;
     setIsLoadingMetadata(true);
     setMetadata(null);
-    fetchCoinMetadata(coin.symbol)
-      .then((data) => {
-        if (!cancelled) setMetadata(data);
-      })
-      .catch((err) => {
+
+    (async () => {
+      try {
+        const dbResult = await fetchCoinSources(coin.symbol);
+        if (cancelled) return;
+        const dbRow = dbResult?.data || null;
+        if (dbRow) {
+          setCoinSources(dbRow);
+          const dbMeta = coinSourcesToMetadata(dbRow, coin.name);
+          if (dbMeta) {
+            setMetadata(dbMeta);
+            setIsLoadingMetadata(false);
+            return;
+          }
+        }
+      } catch (err) {
+        console.warn('Unable to read coin_sources, falling back to CoinPaprika:', err);
+      }
+
+      try {
+        const fallbackMeta = await fetchCoinMetadata(coin.symbol);
+        if (!cancelled) setMetadata(fallbackMeta);
+      } catch (err) {
         console.error('Unable to load project metadata:', err);
         if (!cancelled) setMetadata({ unavailable: true });
-      })
-      .finally(() => {
+      } finally {
         if (!cancelled) setIsLoadingMetadata(false);
-      });
+      }
+    })();
+
     return () => {
       cancelled = true;
     };
-  }, [coin.symbol]);
+  }, [coin.symbol, coin.name]);
 
   useEffect(() => {
     setActiveTab('fa');
@@ -373,6 +417,48 @@ export default function CoinDetailPage({
     return () => window.cancelAnimationFrame(frame);
   }, [activeTab]);
 
+  const effectiveCoinSources = useMemo(() => {
+    const defaults = buildDefaultCoinSources(coin.symbol, metadata);
+    if (!coinSources) return defaults;
+    return {
+      ...defaults,
+      ...coinSources,
+      x_handles: coinSources.x_handles?.length ? coinSources.x_handles : defaults.x_handles,
+      blog_urls: Array.isArray(coinSources.blog_urls) ? coinSources.blog_urls : [],
+      website_url: coinSources.website_url || defaults.website_url,
+      github_url: coinSources.github_url || defaults.github_url,
+      docs_url: coinSources.docs_url || defaults.docs_url,
+    };
+  }, [coin.symbol, coinSources, metadata]);
+
+  const mergeSavedAndLiveEvents = useCallback((savedEvents, liveTreeItems, syncedAtIso) => {
+    const hasSaved = Array.isArray(savedEvents) && savedEvents.length > 0;
+    const isAiSynced = Boolean(syncedAtIso);
+    if (!hasSaved && !isAiSynced) {
+      return Array.isArray(liveTreeItems) ? liveTreeItems : [];
+    }
+    const cutoffMs = isAiSynced ? Date.parse(syncedAtIso) : savedEvents[0].timestamp;
+    const seenUrls = new Set();
+    const seenTitles = new Set();
+    for (const item of (hasSaved ? savedEvents : [])) {
+      const cleanUrl = String(item.url || '').replace(/\/+$/, '').toLowerCase();
+      if (cleanUrl) seenUrls.add(cleanUrl);
+      const titleKey = String(item.title || '').toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 42);
+      if (titleKey) seenTitles.add(titleKey);
+    }
+
+    const freshLive = (Array.isArray(liveTreeItems) ? liveTreeItems : []).filter((item) => {
+      if (!Number.isFinite(cutoffMs) || item.timestamp <= cutoffMs) return false;
+      const cleanUrl = String(item.url || '').replace(/\/+$/, '').toLowerCase();
+      if (cleanUrl && seenUrls.has(cleanUrl)) return false;
+      const titleKey = String(item.title || '').toLowerCase().replace(/[^a-z0-9]+/g, '').slice(0, 42);
+      if (titleKey && seenTitles.has(titleKey)) return false;
+      return true;
+    });
+
+    return sortEventsDesc([...freshLive, ...(hasSaved ? savedEvents : [])]);
+  }, []);
+
   const loadTreeNews = useCallback(async (forceRefresh = false) => {
     const requestId = eventsRequestIdRef.current + 1;
     eventsRequestIdRef.current = requestId;
@@ -380,26 +466,188 @@ export default function CoinDetailPage({
     setEventsError('');
 
     try {
-      const items = await fetchTreeNewsForCoin({
-        symbol: coin.symbol,
-        name: metadata?.name || coin.name || coin.symbol,
-        forceRefresh,
-      });
+      const [sourcesRes, savedRes, liveRes] = await Promise.allSettled([
+        fetchCoinSources(coin.symbol),
+        fetchSupabaseCoinEvents(coin.symbol),
+        fetchTreeNewsForCoin({
+          symbol: coin.symbol,
+          name: metadata?.name || coin.name || coin.symbol,
+          forceRefresh,
+        }),
+      ]);
+
       if (eventsRequestIdRef.current !== requestId) return;
-      setEvents(items);
+
+      const loadedSources = sourcesRes.status === 'fulfilled' ? sourcesRes.value?.data : null;
+      if (loadedSources) setCoinSources(loadedSources);
+
+      const savedEvents = savedRes.status === 'fulfilled' && savedRes.value?.fromSupabase
+        ? savedRes.value.events
+        : [];
+      savedDbEventsRef.current = savedEvents;
+      const liveItems = liveRes.status === 'fulfilled' ? liveRes.value : [];
+
+      if (liveRes.status === 'rejected' && !savedEvents.length) {
+        console.error('Unable to load Tree News feed:', liveRes.reason);
+        setEventsError(liveRes.reason?.message || 'Unable to load live news from Tree News.');
+      }
+
+      setHasSavedAiEvents(savedEvents.length > 0);
+      setEvents(mergeSavedAndLiveEvents(savedEvents, liveItems, loadedSources?.timeline_synced_at));
     } catch (err) {
       if (eventsRequestIdRef.current !== requestId) return;
-      console.error('Unable to load Tree News feed:', err);
-      setEventsError(err?.message || 'Unable to load live news from Tree News.');
+      console.error('Unable to load project timeline:', err);
+      setEventsError(err?.message || 'Unable to load project timeline.');
     } finally {
       if (eventsRequestIdRef.current === requestId) {
         setIsLoadingEvents(false);
       }
     }
-  }, [coin.symbol, coin.name, metadata?.name]);
+  }, [coin.symbol, coin.name, metadata?.name, mergeSavedAndLiveEvents]);
+
+  const handleSaveCoinSources = useCallback(async (draft) => {
+    setIsSavingSources(true);
+    try {
+      const nextHandles = normalizeXHandles(draft.x_handles);
+      const handlesChanged = didXHandlesChange(effectiveCoinSources.x_handles, nextHandles);
+      const nextExtraLinks = {
+        ...(effectiveCoinSources.extra_links || {}),
+        manual_override: true,
+      };
+      if (handlesChanged) {
+        delete nextExtraLinks.last_x_tweet_id;
+      }
+
+      const payload = {
+        ...effectiveCoinSources,
+        ...draft,
+        x_handles: nextHandles,
+        extra_links: nextExtraLinks,
+      };
+      if (handlesChanged) {
+        payload.timeline_synced_at = null;
+      }
+
+      const { data, tableMissing, error } = await upsertCoinSources(coin.symbol, payload);
+      if (tableMissing) {
+        throw new Error('Table coin_sources is not created yet. Run the latest SQL migration in Supabase.');
+      }
+      if (error) throw error;
+      setCoinSources(data);
+      const nextMeta = coinSourcesToMetadata(data, coin.name);
+      if (nextMeta) {
+        setMetadata((prev) => ({
+          ...nextMeta,
+          description: nextMeta.description || prev?.description || '',
+          contracts: nextMeta.contracts?.length ? nextMeta.contracts : (prev?.contracts || []),
+        }));
+      }
+      setSyncStatus({
+        tone: 'info',
+        message: handlesChanged
+          ? `Saved sources for ${coin.symbol}. Next Sync AI will rescan the last 30 days for the updated X handles.`
+          : `Saved sources for ${coin.symbol}.`,
+        warnings: [],
+      });
+    } finally {
+      setIsSavingSources(false);
+    }
+  }, [coin.symbol, effectiveCoinSources]);
+
+  const handleSyncTimelineAI = useCallback(async () => {
+    if (!isOwner || isSyncingAI) return;
+    setIsSyncingAI(true);
+    setSyncStatus(null);
+    setEventsError('');
+
+    try {
+      const cutoff30dMs = Date.now() - 30 * 86400000;
+      const recentExisting = savedDbEventsRef.current.filter(
+        (ev) => Number.isFinite(ev.timestamp) && ev.timestamp >= cutoff30dMs,
+      );
+
+      const result = await syncCoinTimelineWithAI({
+        coin,
+        metadata,
+        sources: effectiveCoinSources,
+        existingEvents: recentExisting,
+        accessToken,
+      });
+
+      const stats = result.stats || {};
+      const statsText = `X: ${stats.x || 0} · Blog: ${stats.blog || 0} · Tree: ${stats.treeNews || 0}`;
+
+      if (Array.isArray(result.replacesExistingIds) && result.replacesExistingIds.length > 0) {
+        await Promise.allSettled(
+          result.replacesExistingIds.map((oldId) => deleteSupabaseCoinEvent(oldId)),
+        );
+      }
+
+      if (result.events.length > 0) {
+        const { error: upsertError } = await upsertSupabaseCoinEvents(coin.symbol, result.events, 'ai_sync');
+        if (upsertError) {
+          throw new Error(upsertError.message || 'Unable to save synced events to Supabase.');
+        }
+      }
+
+      // Automatically prune saved timeline events older than 30 days on every Sync AI
+      await pruneOldSupabaseCoinEvents(coin.symbol, 30);
+
+      const nextTweetId = pickMaxTweetId(
+        effectiveCoinSources?.extra_links?.last_x_tweet_id,
+        result.latestXTweetId,
+      );
+      const replacedSet = new Set(Array.isArray(result.replacesExistingIds) ? result.replacesExistingIds : []);
+      const remainingExistingCount = recentExisting.filter((ev) => !replacedSet.has(ev.id)).length;
+      const totalEventsAfterSync = result.events.length + remainingExistingCount;
+
+      const nextExtraLinks = { ...(effectiveCoinSources.extra_links || {}) };
+      if (nextTweetId) nextExtraLinks.last_x_tweet_id = nextTweetId;
+      if (totalEventsAfterSync > 0) {
+        delete nextExtraLinks.timeline_empty_note;
+      } else {
+        nextExtraLinks.timeline_empty_note = result.emptyNote
+          || 'Checked tracked sources — no notable product, tokenomics, or exchange updates found in the last 30 days.';
+      }
+
+      const { data: updatedSources, tableMissing } = await upsertCoinSources(coin.symbol, {
+        ...effectiveCoinSources,
+        extra_links: nextExtraLinks,
+        timeline_synced_at: result.generatedAt,
+      });
+      if (!tableMissing && updatedSources) {
+        setCoinSources(updatedSources);
+      }
+
+      await loadTreeNews(true);
+      setTimelineSummary(null);
+      setSummaryError('');
+
+      setSyncStatus({
+        tone: 'info',
+        message: result.events.length > 0
+          ? `Synced ${result.events.length} event${result.events.length === 1 ? '' : 's'} (${statsText})`
+          : `No new key events (${statsText})`,
+        warnings: result.warnings || [],
+      });
+    } catch (err) {
+      setSyncStatus({
+        tone: 'error',
+        message: err?.message || 'Unable to sync timeline with AI.',
+        warnings: [],
+      });
+    } finally {
+      setIsSyncingAI(false);
+    }
+  }, [accessToken, coin, effectiveCoinSources, isOwner, isSyncingAI, loadTreeNews, metadata]);
 
   useEffect(() => {
     setEvents([]);
+    setCoinSources(null);
+    setHasSavedAiEvents(false);
+    setSyncStatus(null);
+    setTimelineSummary(null);
+    setSummaryError('');
     setEventFilter('all');
     setSelectedEventId(null);
     setHoveredEventId(null);
@@ -629,6 +877,113 @@ export default function CoinDetailPage({
   const currentPrice = ticker?.price ?? (candles.length ? candles[candles.length - 1].close : NaN);
   const isWindowPositive = (windowStats.change ?? 0) >= 0;
   const kijunValue = Number.isFinite(kijunSignal?.kijunValue) ? kijunSignal.kijunValue : null;
+
+  const handleSummarizeTimelineAI = useCallback(async () => {
+    if (!isOwner || isSummarizingTimeline) return;
+    setIsSummarizingTimeline(true);
+    setSummaryError('');
+    try {
+      const supplyCap = marketStats?.maxSupply ?? marketStats?.totalSupply ?? null;
+      const fdv = (supplyCap && Number.isFinite(currentPrice) && currentPrice > 0)
+        ? supplyCap * currentPrice
+        : (marketStats?.fdv ?? null);
+      const mcapFdvRatio = (Number.isFinite(marketCap) && marketCap > 0 && Number.isFinite(fdv) && fdv > 0)
+        ? marketCap / fdv
+        : null;
+      const volume24h = ticker && Number.isFinite(ticker.volume) ? ticker.volume : null;
+      const volMcapRatio = (Number.isFinite(volume24h) && volume24h >= 0 && Number.isFinite(marketCap) && marketCap > 0)
+        ? volume24h / marketCap
+        : null;
+      const circulatingSupply = marketStats?.circulatingSupply
+        ?? (Number.isFinite(marketCap) && Number.isFinite(currentPrice) && currentPrice > 0
+          ? marketCap / currentPrice
+          : null);
+      const circulatingPct = (Number.isFinite(circulatingSupply) && Number.isFinite(supplyCap) && supplyCap > 0)
+        ? Math.min(100, Math.max(0, (circulatingSupply / supplyCap) * 100))
+        : null;
+
+      const tokenomicsPayload = {
+        price: Number.isFinite(currentPrice) ? currentPrice : null,
+        change24h: Number.isFinite(ticker?.change) ? ticker.change : null,
+        change7d: Number.isFinite(marketStats?.change7d) ? marketStats.change7d : null,
+        volume24h,
+        marketCap: Number.isFinite(marketCap) ? marketCap : null,
+        marketCapChange24h: Number.isFinite(marketStats?.marketCapChange24h) ? marketStats.marketCapChange24h : null,
+        rank: coin.market_cap_rank || marketStats?.rank || null,
+        fdv: Number.isFinite(fdv) ? fdv : null,
+        mcapFdvRatio,
+        volMcapRatio,
+        circulatingPct,
+      };
+
+      const wyckoffPayload = kijunSignal ? {
+        aboveKijun: kijunSignal.aboveKijun ?? null,
+        crossedToday: kijunSignal.status === 'yes',
+        isIgnition: kijunSignal.isIgnition === true,
+        kijunValue: Number.isFinite(kijunSignal.kijunValue) ? kijunSignal.kijunValue : null,
+        candleClose: Number.isFinite(kijunSignal.candleClose) ? kijunSignal.candleClose : null,
+        distKijunPct: Number.isFinite(kijunSignal.distKijunPct) ? kijunSignal.distKijunPct : null,
+        rsBtc14d: Number.isFinite(kijunSignal.rsBtc14d) ? kijunSignal.rsBtc14d : null,
+        atrRatio14_60: Number.isFinite(kijunSignal.atrRatio14_60) ? kijunSignal.atrRatio14_60 : null,
+        range30dPct: Number.isFinite(kijunSignal.range30dPct) ? kijunSignal.range30dPct : null,
+        pos60dPct: Number.isFinite(kijunSignal.pos60dPct) ? kijunSignal.pos60dPct : null,
+        cmf14: Number.isFinite(kijunSignal.cmf14) ? kijunSignal.cmf14 : null,
+        volumeChange24h: Number.isFinite(kijunSignal.volumeChange24h) ? kijunSignal.volumeChange24h : null,
+      } : null;
+
+      const lastFive = Array.isArray(candles) ? candles.slice(-5) : [];
+      const lastCandlesSummary = lastFive.length
+        ? lastFive.map((c) => {
+          const d = new Date(c.time * 1000).toISOString().slice(0, 10);
+          return `${d}(C:${c.close},L:${c.low},H:${c.high})`;
+        }).join(', ')
+        : '';
+      const distFromHighPct = (windowStats?.high && Number.isFinite(currentPrice) && windowStats.high > 0)
+        ? ((currentPrice - windowStats.high) / windowStats.high) * 100
+        : null;
+      const chartPayload = Array.isArray(candles) && candles.length > 0 ? {
+        timeframe,
+        candleCount: candles.length,
+        windowChangePct: Number.isFinite(windowStats?.change) ? windowStats.change : null,
+        windowHigh: Number.isFinite(windowStats?.high) ? windowStats.high : null,
+        windowLow: Number.isFinite(windowStats?.low) ? windowStats.low : null,
+        distFromHighPct,
+        lastCandlesSummary,
+      } : null;
+
+      const result = await summarizeCoinTimelineWithAI({
+        coin,
+        metadata,
+        events,
+        timelineEmptyNote: effectiveCoinSources?.extra_links?.timeline_empty_note || '',
+        tokenomics: tokenomicsPayload,
+        wyckoff: wyckoffPayload,
+        chart: chartPayload,
+        accessToken,
+      });
+      setTimelineSummary(result);
+    } catch (err) {
+      setSummaryError(err?.message || 'Không thể tạo phân tích AI.');
+    } finally {
+      setIsSummarizingTimeline(false);
+    }
+  }, [
+    accessToken,
+    candles,
+    coin,
+    currentPrice,
+    effectiveCoinSources?.extra_links?.timeline_empty_note,
+    events,
+    isOwner,
+    isSummarizingTimeline,
+    kijunSignal,
+    marketCap,
+    marketStats,
+    metadata,
+    ticker,
+    timeframe,
+    windowStats,
+  ]);
 
   useEffect(() => {
     candlesRef.current = candles;
@@ -1562,6 +1917,21 @@ export default function CoinDetailPage({
           onHoverEvent={setHoveredEventId}
           onRefreshEvents={() => loadTreeNews(true)}
           focusScrollNonce={focusScrollNonce}
+          isOwner={isOwner}
+          coinSources={effectiveCoinSources}
+          isSavingSources={isSavingSources}
+          isSyncingAI={isSyncingAI}
+          syncStatus={syncStatus}
+          onDismissSyncStatus={() => setSyncStatus(null)}
+          onSaveSources={handleSaveCoinSources}
+          onSyncAI={handleSyncTimelineAI}
+          hasSavedAiEvents={hasSavedAiEvents}
+          timelineSyncedAt={effectiveCoinSources?.timeline_synced_at || null}
+          timelineEmptyNote={effectiveCoinSources?.extra_links?.timeline_empty_note || ''}
+          timelineSummary={timelineSummary}
+          isSummarizingTimeline={isSummarizingTimeline}
+          summaryError={summaryError}
+          onSummarizeAI={handleSummarizeTimelineAI}
         />
       </div>
       </div>

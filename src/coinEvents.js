@@ -1,14 +1,24 @@
 import { supabase } from './lib/supabase';
 
 export const EVENT_TYPES = [
-  { id: 'team_news', label: 'Team news' },
-  { id: 'social_hype', label: 'Social hype' },
-  { id: 'protocol', label: 'Protocol' },
-  { id: 'listing', label: 'Listing' },
+  { id: 'product', label: 'Product' },
+  { id: 'partnership', label: 'Partnership' },
   { id: 'tokenomics', label: 'Tokenomics' },
-  { id: 'macro', label: 'Macro' },
+  { id: 'exchange', label: 'Exchange' },
+  { id: 'funding', label: 'Funding' },
+  { id: 'security', label: 'Security' },
+  { id: 'ecosystem', label: 'Ecosystem' },
   { id: 'other', label: 'Other' },
 ];
+
+export const SOURCE_CHANNEL_LABELS = {
+  x: 'X',
+  blog: 'Blog',
+  github: 'GitHub',
+  news: 'News',
+  tree_news: 'Tree News',
+  manual: 'Manual',
+};
 
 export const SENTIMENT_OPTIONS = [
   { id: 'bullish', label: 'Bullish', glyph: '▲' },
@@ -22,42 +32,61 @@ const SHOW_EVENTS_STORAGE_KEY = 'coinwatch-show-events-v1';
 const TYPE_LABEL_MAP = new Map(EVENT_TYPES.map((item) => [item.id, item.label]));
 
 const TYPE_ALIASES = new Map([
-  ['team', 'team_news'],
-  ['team_news', 'team_news'],
-  ['team news', 'team_news'],
-  ['leadership', 'team_news'],
-  ['governance', 'team_news'],
-  ['partnership', 'team_news'],
-  ['social', 'social_hype'],
-  ['social_hype', 'social_hype'],
-  ['social hype', 'social_hype'],
-  ['viral', 'social_hype'],
-  ['rumor', 'social_hype'],
-  ['sentiment', 'social_hype'],
-  ['protocol', 'protocol'],
-  ['upgrade', 'protocol'],
-  ['tech', 'protocol'],
-  ['release', 'protocol'],
-  ['security', 'protocol'],
-  ['hack', 'protocol'],
-  ['exploit', 'protocol'],
-  ['mainnet', 'protocol'],
-  ['listing', 'listing'],
-  ['exchange', 'listing'],
-  ['delisting', 'listing'],
+  // New canonical types
+  ['product', 'product'],
+  ['product_launch', 'product'],
+  ['protocol', 'product'],
+  ['upgrade', 'product'],
+  ['tech', 'product'],
+  ['release', 'product'],
+  ['mainnet', 'product'],
+  ['testnet', 'product'],
+  ['partnership', 'partnership'],
+  ['integration', 'partnership'],
+  ['adoption', 'partnership'],
   ['tokenomics', 'tokenomics'],
   ['unlock', 'tokenomics'],
+  ['token_unlock', 'tokenomics'],
   ['burn', 'tokenomics'],
-  ['airdrop', 'tokenomics'],
+  ['buyback', 'tokenomics'],
+  ['staking', 'tokenomics'],
+  ['emission', 'tokenomics'],
   ['supply', 'tokenomics'],
-  ['macro', 'macro'],
-  ['regulation', 'macro'],
-  ['legal', 'macro'],
-  ['sec', 'macro'],
-  ['etf', 'macro'],
-  ['market', 'macro'],
+  ['exchange', 'exchange'],
+  ['listing', 'exchange'],
+  ['delisting', 'exchange'],
+  ['funding', 'funding'],
+  ['governance', 'funding'],
+  ['treasury', 'funding'],
+  ['treasury_buyback', 'funding'],
+  ['macro', 'funding'],
+  ['regulation', 'funding'],
+  ['legal', 'funding'],
+  ['sec', 'funding'],
+  ['etf', 'funding'],
+  ['security', 'security'],
+  ['hack', 'security'],
+  ['exploit', 'security'],
+  ['hack_exploit', 'security'],
+  ['outage', 'security'],
+  ['ecosystem', 'ecosystem'],
+  ['team', 'ecosystem'],
+  ['team_news', 'ecosystem'],
+  ['team news', 'ecosystem'],
+  ['leadership', 'ecosystem'],
+  ['social', 'ecosystem'],
+  ['social_hype', 'ecosystem'],
+  ['social hype', 'ecosystem'],
+  ['viral', 'ecosystem'],
+  ['rumor', 'ecosystem'],
+  ['sentiment', 'ecosystem'],
+  ['airdrop', 'ecosystem'],
   ['other', 'other'],
+  ['market', 'other'],
+  ['market_wide', 'other'],
 ]);
+
+const VALID_SOURCE_CHANNELS = new Set(['x', 'blog', 'github', 'news', 'tree_news', 'manual']);
 
 const SENTIMENT_ALIASES = new Map([
   ['bullish', 'bullish'],
@@ -81,7 +110,17 @@ export function normalizeEventSymbol(symbol) {
 }
 
 export function getEventTypeLabel(typeId) {
-  return TYPE_LABEL_MAP.get(typeId) || 'Other';
+  const normalized = normalizeEventType(typeId);
+  return TYPE_LABEL_MAP.get(normalized) || 'Other';
+}
+
+export function normalizeSourceChannel(rawChannel) {
+  const key = String(rawChannel || '').trim().toLowerCase();
+  return VALID_SOURCE_CHANNELS.has(key) ? key : 'tree_news';
+}
+
+export function getSourceChannelLabel(channelId) {
+  return SOURCE_CHANNEL_LABELS[normalizeSourceChannel(channelId)] || 'News';
 }
 
 export function getSentimentMeta(sentimentId) {
@@ -296,6 +335,8 @@ export function parseEventsJson(rawText) {
       url,
       type: normalizeEventType(raw.type || raw.category),
       sentiment: normalizeSentiment(raw.sentiment || raw.direction || raw.impactDirection),
+      sourceChannel: normalizeSourceChannel(raw.sourceChannel || raw.source_channel || 'tree_news'),
+      sourceLabel: String(raw.sourceLabel || raw.source_label || '').trim(),
     });
   });
 
@@ -402,11 +443,20 @@ export function matchEventToCandle(event, candles) {
   return best;
 }
 
-function toSupabaseEventRow(symbol, event, defaultSource = 'manual') {
-  const validSource = ['gemini', 'import', 'manual'].includes(event.source)
+function isMissingEventColumnError(error) {
+  if (!error) return false;
+  const code = String(error.code || '');
+  const msg = String(error.message || '');
+  return code === '42703'
+    || code === 'PGRST204'
+    || /column .* does not exist|could not find .* column/i.test(msg);
+}
+
+function toSupabaseEventRow(symbol, event, defaultSource = 'manual', includeChannelFields = true) {
+  const validSource = ['gemini', 'ai_sync', 'import', 'manual'].includes(event.source)
     ? event.source
     : defaultSource;
-  return {
+  const row = {
     id: event.id,
     symbol,
     timestamp: Math.round(Number(event.timestamp)),
@@ -419,6 +469,11 @@ function toSupabaseEventRow(symbol, event, defaultSource = 'manual') {
     source: validSource,
     updated_at: new Date().toISOString(),
   };
+  if (includeChannelFields) {
+    row.source_channel = normalizeSourceChannel(event.sourceChannel || 'tree_news');
+    row.source_label = String(event.sourceLabel || '').trim();
+  }
+  return row;
 }
 
 function fromSupabaseEventRow(row) {
@@ -432,6 +487,8 @@ function fromSupabaseEventRow(row) {
     type: normalizeEventType(row.type),
     sentiment: normalizeSentiment(row.sentiment),
     source: row.source || 'manual',
+    sourceChannel: normalizeSourceChannel(row.source_channel || 'tree_news'),
+    sourceLabel: String(row.source_label || '').trim(),
   };
 }
 
@@ -441,11 +498,19 @@ export async function fetchSupabaseCoinEvents(symbol) {
     return { events: loadCoinEvents(symbol), fromSupabase: false, error: null };
   }
 
-  const { data, error } = await supabase
+  let { data, error } = await supabase
     .from('coin_events')
-    .select('id, symbol, timestamp, date_only, title, content, url, type, sentiment, source')
+    .select('id, symbol, timestamp, date_only, title, content, url, type, sentiment, source, source_channel, source_label')
     .eq('symbol', cleanSymbol)
     .order('timestamp', { ascending: false });
+
+  if (error && isMissingEventColumnError(error)) {
+    ({ data, error } = await supabase
+      .from('coin_events')
+      .select('id, symbol, timestamp, date_only, title, content, url, type, sentiment, source')
+      .eq('symbol', cleanSymbol)
+      .order('timestamp', { ascending: false }));
+  }
 
   if (error) {
     return { events: loadCoinEvents(symbol), fromSupabase: false, error };
@@ -458,11 +523,31 @@ export async function fetchSupabaseCoinEvents(symbol) {
 export async function upsertSupabaseCoinEvents(symbol, events, source = 'manual') {
   const cleanSymbol = normalizeEventSymbol(symbol);
   if (!cleanSymbol || !supabase || !Array.isArray(events) || !events.length) return { error: null };
-  const rows = events.map((event) => toSupabaseEventRow(cleanSymbol, event, source));
-  const { error } = await supabase
-    .from('coin_events')
-    .upsert(rows, { onConflict: 'id' });
-  return { error };
+
+  // Prefer deduping on (symbol, url) when URLs exist, otherwise upsert by id
+  const withUrl = events.filter((e) => sanitizeEventUrl(e.url));
+  const withoutUrl = events.filter((e) => !sanitizeEventUrl(e.url));
+
+  const tryUpsert = async (batch, onConflict, includeChannelFields) => {
+    if (!batch.length) return { error: null };
+    const rows = batch.map((event) => toSupabaseEventRow(cleanSymbol, event, source, includeChannelFields));
+    const { error } = await supabase
+      .from('coin_events')
+      .upsert(rows, { onConflict });
+    return { error };
+  };
+
+  let resUrl = await tryUpsert(withUrl, 'symbol,url', true);
+  if (resUrl.error && (isMissingEventColumnError(resUrl.error) || /no unique or exclusion constraint/i.test(String(resUrl.error.message || '')))) {
+    resUrl = await tryUpsert(withUrl, 'id', !isMissingEventColumnError(resUrl.error));
+  }
+  if (resUrl.error) return resUrl;
+
+  let resNoUrl = await tryUpsert(withoutUrl, 'id', true);
+  if (resNoUrl.error && isMissingEventColumnError(resNoUrl.error)) {
+    resNoUrl = await tryUpsert(withoutUrl, 'id', false);
+  }
+  return resNoUrl;
 }
 
 export async function deleteSupabaseCoinEvent(eventId) {
@@ -471,6 +556,18 @@ export async function deleteSupabaseCoinEvent(eventId) {
     .from('coin_events')
     .delete()
     .eq('id', eventId);
+  return { error };
+}
+
+export async function pruneOldSupabaseCoinEvents(symbol, maxAgeDays = 30) {
+  const cleanSymbol = normalizeEventSymbol(symbol);
+  if (!cleanSymbol || !supabase) return { error: null };
+  const cutoffMs = Date.now() - Math.max(1, Number(maxAgeDays) || 30) * 86400000;
+  const { error } = await supabase
+    .from('coin_events')
+    .delete()
+    .eq('symbol', cleanSymbol)
+    .lt('timestamp', cutoffMs);
   return { error };
 }
 
@@ -490,15 +587,27 @@ export async function replaceSupabaseCoinEvents(symbol, events, source = 'import
   return { error: insertError };
 }
 
-export async function generateCoinEventsWithGemini({
+export async function syncCoinTimelineWithAI({
   coin,
   metadata,
+  sources,
+  existingEvents = [],
   accessToken,
   fetchImplementation = fetch,
 }) {
   if (!accessToken) {
-    throw new Error('Owner sign-in is required to generate project timelines.');
+    throw new Error('Owner sign-in is required to sync project timelines.');
   }
+
+  const compactExisting = (Array.isArray(existingEvents) ? existingEvents : [])
+    .filter((ev) => ev && ev.id && ev.title)
+    .slice(0, 30)
+    .map((ev) => ({
+      id: String(ev.id),
+      date: Number.isFinite(ev.timestamp) ? new Date(ev.timestamp).toISOString() : '',
+      title: String(ev.title || '').trim().slice(0, 120),
+      sourceChannel: normalizeSourceChannel(ev.sourceChannel || ev.source || 'tree_news'),
+    }));
 
   const response = await fetchImplementation('/api/events', {
     method: 'POST',
@@ -509,9 +618,14 @@ export async function generateCoinEventsWithGemini({
     body: JSON.stringify({
       symbol: normalizeEventSymbol(coin.symbol),
       name: metadata?.name || coin.name || coin.symbol,
-      website: metadata?.website || '',
-      twitter: metadata?.twitter || '',
-      github: metadata?.github || '',
+      xHandles: Array.isArray(sources?.x_handles) ? sources.x_handles : [],
+      blogUrls: Array.isArray(sources?.blog_urls) ? sources.blog_urls : [],
+      githubUrl: sources?.github_url || metadata?.github || '',
+      websiteUrl: sources?.website_url || metadata?.website || '',
+      description: metadata?.description || sources?.extra_links?.description || '',
+      existingEvents: compactExisting,
+      sinceIso: sources?.timeline_synced_at || '',
+      sinceTweetId: String(sources?.extra_links?.last_x_tweet_id || '').trim(),
     }),
   });
 
@@ -522,30 +636,105 @@ export async function generateCoinEventsWithGemini({
 
   const payload = await response.json();
   if (!response.ok) {
-    throw new Error(payload?.error || `Gemini API returned HTTP ${response.status}.`);
+    throw new Error(payload?.error || `Timeline sync API returned HTTP ${response.status}.`);
   }
 
   const rawList = Array.isArray(payload.rawEvents) ? payload.rawEvents : [];
-  if (!rawList.length) {
-    return {
-      events: [],
-      model: payload.model || 'gemini-3.5-flash-lite',
-      newsSource: payload.source || 'Tree News',
-      articlesScanned: Number(payload.articlesScanned || 0),
-      generatedAt: payload.generatedAt || new Date().toISOString(),
-    };
+  const parsed = rawList.length ? parseEventsJson(JSON.stringify(rawList)) : { events: [], errors: [] };
+
+  return {
+    events: parsed.events.map((item) => ({ ...item, source: 'ai_sync' })),
+    replacesExistingIds: Array.isArray(payload.replacesExistingIds) ? payload.replacesExistingIds : [],
+    emptyNote: String(payload.emptyNote || '').trim(),
+    stats: payload.stats || { x: 0, blog: 0, treeNews: 0, totalRaw: 0 },
+    warnings: Array.isArray(payload.warnings) ? payload.warnings : [],
+    latestXTweetId: String(payload.latestXTweetId || '').trim(),
+    model: payload.model || 'gemini-3.5-flash',
+    generatedAt: payload.generatedAt || new Date().toISOString(),
+  };
+}
+
+export async function summarizeCoinTimelineWithAI({
+  coin,
+  metadata,
+  events = [],
+  timelineEmptyNote = '',
+  tokenomics = null,
+  wyckoff = null,
+  chart = null,
+  accessToken,
+  fetchImplementation = fetch,
+}) {
+  if (!accessToken) {
+    throw new Error('Owner sign-in is required to generate an AI summary.');
+  }
+  const compactEvents = (Array.isArray(events) ? events : [])
+    .filter((ev) => ev && ev.title)
+    .slice(0, 25)
+    .map((ev) => ({
+      date: Number.isFinite(ev.timestamp) ? new Date(ev.timestamp).toISOString().slice(0, 10) : '',
+      type: normalizeEventType(ev.type),
+      sentiment: normalizeSentiment(ev.sentiment),
+      sourceLabel: String(ev.sourceLabel || '').trim() || getSourceChannelLabel(ev.sourceChannel || ev.source),
+      title: String(ev.title || '').trim(),
+      content: String(ev.content || '').trim(),
+    }));
+
+  const response = await fetchImplementation('/api/events', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({
+      action: 'summarize',
+      symbol: normalizeEventSymbol(coin.symbol),
+      name: metadata?.name || coin.name || coin.symbol,
+      description: metadata?.description || '',
+      events: compactEvents,
+      timelineEmptyNote: String(timelineEmptyNote || '').trim(),
+      tokenomics,
+      wyckoff,
+      chart,
+    }),
+  });
+
+  const contentType = response.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    throw new Error('Summary API (/api/events) is not available on this host.');
   }
 
-  const parsed = parseEventsJson(JSON.stringify(rawList));
-  if (!parsed.events.length) {
-    throw new Error(parsed.errors?.[0] || 'Gemini did not return any valid events.');
+  const payload = await response.json();
+  if (!response.ok) {
+    throw new Error(payload?.error || `Summary API returned HTTP ${response.status}.`);
   }
 
   return {
-    events: parsed.events.map((item) => ({ ...item, source: 'gemini' })),
-    model: payload.model || 'gemini-3.5-flash-lite',
-    newsSource: payload.source || 'Tree News',
-    articlesScanned: Number(payload.articlesScanned || 0),
+    summary: payload.summary,
+    model: payload.model || 'gemini-3.5-flash',
     generatedAt: payload.generatedAt || new Date().toISOString(),
+    eventCount: Number(payload.eventCount || compactEvents.length),
+  };
+}
+
+export async function generateCoinEventsWithGemini({
+  coin,
+  metadata,
+  accessToken,
+  fetchImplementation = fetch,
+}) {
+  const result = await syncCoinTimelineWithAI({
+    coin,
+    metadata,
+    sources: null,
+    accessToken,
+    fetchImplementation,
+  });
+  return {
+    events: result.events,
+    model: result.model,
+    newsSource: 'Multi-source AI',
+    articlesScanned: Number(result.stats?.totalRaw || 0),
+    generatedAt: result.generatedAt,
   };
 }

@@ -1,10 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildSocialDataSearchQuery,
   extractTreeNewsText,
   filterTreeNewsForCoin,
+  mapVerifiedGeminiEvents,
+  normalizeFeedCandidateUrl,
   normalizeSymbol,
   normalizeTreeNewsUrl,
+  parseGeminiTimelineResponse,
+  parseGeminiSummaryResponse,
+  parseRssOrAtomXml,
+  pickMaxTweetId,
 } from './events.js';
 
 const NOW = Date.parse('2026-12-23T08:00:00.000Z');
@@ -145,8 +152,45 @@ test('filterTreeNewsForCoin filters duplicates, emoji tweets, noise, and unrelat
   assert.equal(solResults.length, 2);
   assert.equal(solResults[0].source, 'Upbit');
   assert.equal(solResults[0].isPrimary, true);
+  assert.equal(solResults[0].matchType, 'tagged');
   assert.equal(solResults[1].url, 'https://x.com/WuBlockchain/status/3');
   assert.equal(solResults[1].isPrimary, false);
+  assert.equal(solResults[1].matchType, 'tagged');
+
+  const textOnlyRes = filterTreeNewsForCoin([{
+    title: 'SEC Crypto Custody Rule: Lighter Standards Ahead?',
+    source: 'Blogs',
+    url: 'https://example.com/sec-lighter',
+    time: NOW - HOUR,
+    suggestions: [],
+    symbols: [],
+    importance: 5,
+  }], { symbol: 'LIT', name: 'Lighter', nowMs: NOW });
+  assert.equal(textOnlyRes.length, 1);
+  assert.equal(textOnlyRes[0].matchType, 'text-only');
+
+  const superNoiseRes = filterTreeNewsForCoin([
+    {
+      title: 'Elon Musk (@elonmusk): Digital super intelligence will exceed almost all humans in 2027',
+      source: 'Twitter',
+      url: 'https://x.com/elonmusk/status/1',
+      time: NOW - HOUR,
+    },
+    {
+      title: 'vitalik.eth (@VitalikButerin): Even if you could super-optimize this protocol',
+      source: 'Twitter',
+      url: 'https://x.com/VitalikButerin/status/2',
+      time: NOW - HOUR,
+    },
+    {
+      title: 'SuperVerse launches a major new ecosystem partnership for $SUPER holders',
+      source: 'Twitter',
+      url: 'https://x.com/SuperVerse/status/3',
+      time: NOW - HOUR,
+    },
+  ], { symbol: 'SUPER', name: 'SUPER', nowMs: NOW });
+  assert.equal(superNoiseRes.length, 1);
+  assert.equal(superNoiseRes[0].url, 'https://x.com/SuperVerse/status/3');
 
   const bnbResults = filterTreeNewsForCoin(items, { symbol: 'BNB', name: 'BNB', nowMs: NOW });
   assert.equal(bnbResults.length, 1);
@@ -179,8 +223,192 @@ test('filterTreeNewsForCoin ranks primary and high-importance items before slici
   });
 
   const results = filterTreeNewsForCoin(items, { symbol: 'SOL', name: 'Solana', nowMs: NOW });
-  assert.equal(results.length, 35);
+  assert.equal(results.length, 25);
   assert.ok(results.some((r) => r.url === 'https://x.com/solana/status/999'));
   // Final list is sorted newest first
   assert.ok(results[0].publishedMs >= results[results.length - 1].publishedMs);
+});
+
+test('buildSocialDataSearchQuery sanitizes handles, excludes retweets/replies, and appends since date or since_id', () => {
+  assert.equal(
+    buildSocialDataSearchQuery(['@HyperliquidX', 'chameleon_jeff', 'invalid handle!'], '2026-12-20'),
+    '(from:HyperliquidX OR from:chameleon_jeff) -filter:retweets -filter:replies since:2026-12-20',
+  );
+  assert.equal(
+    buildSocialDataSearchQuery(['@opentensor'], '2026-12-22'),
+    'from:opentensor -filter:retweets -filter:replies since:2026-12-22',
+  );
+  assert.equal(
+    buildSocialDataSearchQuery(['@pumpdotfun', 'a1lon9'], '2026-12-20', '1900000000000000250'),
+    '(from:pumpdotfun OR from:a1lon9) -filter:retweets -filter:replies since_id:1900000000000000250',
+  );
+  assert.equal(buildSocialDataSearchQuery([], '2026-12-22'), '');
+});
+
+test('pickMaxTweetId compares 19-digit Snowflake IDs accurately using BigInt', () => {
+  assert.equal(
+    pickMaxTweetId('1900000000000000100', '1900000000000000250'),
+    '1900000000000000250',
+  );
+  assert.equal(
+    pickMaxTweetId('1900000000000000251', '1900000000000000250'),
+    '1900000000000000251',
+  );
+  assert.equal(pickMaxTweetId('', '1900000000000000250'), '1900000000000000250');
+  assert.equal(pickMaxTweetId('invalid', 'bad'), '');
+});
+
+test('normalizeFeedCandidateUrl converts Medium, Substack, and GitHub URLs into feeds', () => {
+  assert.equal(
+    normalizeFeedCandidateUrl('https://medium.com/@bittensor/some-post'),
+    'https://medium.com/feed/@bittensor',
+  );
+  assert.equal(
+    normalizeFeedCandidateUrl('https://hyperliquid.substack.com/'),
+    'https://hyperliquid.substack.com/feed',
+  );
+  assert.equal(
+    normalizeFeedCandidateUrl('https://github.com/opentensor/bittensor'),
+    'https://github.com/opentensor/bittensor/releases.atom',
+  );
+});
+
+test('parseRssOrAtomXml parses RSS 2.0 CDATA items and Atom release entries', () => {
+  const rss = `<?xml version="1.0"?><rss version="2.0"><channel><title>Official Blog</title>
+    <item>
+      <title><![CDATA[Mainnet v2 &amp; Staking Upgrade]]></title>
+      <link>https://example.com/blog/v2</link>
+      <pubDate>Wed, 23 Dec 2026 12:00:00 GMT</pubDate>
+      <description><![CDATA[<p>Launching native staking support.</p>]]></description>
+    </item>
+  </channel></rss>`;
+  const rssItems = parseRssOrAtomXml(rss, { defaultSourceLabel: 'Example', defaultChannel: 'blog' });
+  assert.equal(rssItems.length, 1);
+  assert.equal(rssItems[0].sourceChannel, 'blog');
+  assert.equal(rssItems[0].url, 'https://example.com/blog/v2');
+  assert.match(rssItems[0].title, /Mainnet v2 & Staking Upgrade/);
+
+  const atom = `<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><title>Repo Releases</title>
+    <entry>
+      <title>v3.4.0 Release</title>
+      <link rel="alternate" href="https://github.com/org/repo/releases/tag/v3.4.0" />
+      <updated>2026-12-24T08:00:00Z</updated>
+      <summary>Faster finality and memory fixes.</summary>
+    </entry>
+  </feed>`;
+  const atomItems = parseRssOrAtomXml(atom, { defaultSourceLabel: 'GitHub', defaultChannel: 'github' });
+  assert.equal(atomItems.length, 1);
+  assert.equal(atomItems[0].sourceChannel, 'github');
+  assert.equal(atomItems[0].url, 'https://github.com/org/repo/releases/tag/v3.4.0');
+  assert.equal(atomItems[0].publishedIso, '2026-12-24T08:00:00.000Z');
+});
+
+test('mapVerifiedGeminiEvents preserves real URL/date from source candidate and rejects hallucinated IDs', () => {
+  const candidatesByRawId = new Map([
+    [1, {
+      rawId: 1,
+      publishedIso: '2026-12-24T07:45:00.000Z',
+      url: 'https://x.com/HyperliquidX/status/123456',
+      sourceChannel: 'x',
+      sourceLabel: '@HyperliquidX',
+    }],
+  ]);
+
+  const validExistingIds = new Set(['evt-old-tree-1']);
+  const mapped = mapVerifiedGeminiEvents([
+    {
+      primary_raw_id: 1,
+      replaces_existing_id: 'evt-old-tree-1',
+      title: 'Network Upgrade Scheduled',
+      content: 'Hyperliquid announced a scheduled 10-minute upgrade.',
+      type: 'product',
+      sentiment: 'neutral',
+      url: 'https://fake-hallucinated.example/evil',
+      date: '1999-01-01T00:00:00Z',
+    },
+    {
+      primary_raw_id: 999,
+      title: 'Hallucinated Event',
+      content: 'Should be rejected because raw_id 999 does not exist.',
+      type: 'partnership',
+      sentiment: 'bullish',
+    },
+  ], candidatesByRawId, validExistingIds);
+
+  assert.equal(mapped.length, 1);
+  assert.equal(mapped[0].url, 'https://x.com/HyperliquidX/status/123456');
+  assert.equal(mapped[0].date, '2026-12-24T07:45:00.000Z');
+  assert.equal(mapped[0].sourceChannel, 'x');
+  assert.equal(mapped[0].sourceLabel, '@HyperliquidX');
+  assert.equal(mapped[0].source, 'ai_sync');
+  assert.equal(mapped[0].replacesExistingId, 'evt-old-tree-1');
+
+  const mappedInvalidReplace = mapVerifiedGeminiEvents([
+    {
+      primary_raw_id: 1,
+      replaces_existing_id: 'evt-not-in-db',
+      title: 'Network Upgrade Scheduled',
+      content: 'Summary.',
+      type: 'product',
+      sentiment: 'neutral',
+    },
+  ], candidatesByRawId, validExistingIds);
+  assert.equal(mappedInvalidReplace[0].replacesExistingId, '');
+});
+
+test('parseGeminiTimelineResponse handles object with empty_note, fenced JSON, and legacy array', () => {
+  const emptyObj = parseGeminiTimelineResponse(
+    '```json\n{"events":[],"empty_note":"Recent posts from @SuperVerse are mostly promotional hype with no major catalysts."}\n```',
+  );
+  assert.deepEqual(emptyObj.items, []);
+  assert.match(emptyObj.emptyNote, /mostly promotional hype/);
+
+  const populatedObj = parseGeminiTimelineResponse(
+    '{"events":[{"primary_raw_id":1,"title":"Test"}],"empty_note":""}',
+  );
+  assert.equal(populatedObj.items.length, 1);
+  assert.equal(populatedObj.emptyNote, '');
+
+  const legacyArr = parseGeminiTimelineResponse('[{"primary_raw_id":2,"title":"Legacy"}]');
+  assert.equal(legacyArr.items.length, 1);
+  assert.equal(legacyArr.emptyNote, '');
+
+  assert.equal(parseGeminiTimelineResponse('not valid json'), null);
+});
+
+test('parseGeminiSummaryResponse parses positioning, longer What->So What bullets, flat fallback, and risk_note', () => {
+  const longCatalyst = 'Đạt 5.2M private AI inferences (120B tokens, 730K reqs/tuần) cho thấy traction sử dụng thực tế thay vì chỉ bán ý tưởng AI trên giấy; đây là tín hiệu xây nền sản phẩm dài hạn hỗ trợ narrative hơn là catalyst đẩy giá tức thì, và hiện chưa rõ mức độ tích lũy giá trị trực tiếp về token.';
+  const parsedSections = parseGeminiSummaryResponse(
+    JSON.stringify({
+      outlook: 'mixed',
+      headline: 'Sản phẩm có traction thật nhưng cung lưu hành thấp.',
+      positioning: 'OpenGradient là hạ tầng AI phi tập trung cung cấp private AI inference và studio tạo video on-chain.',
+      sections: {
+        catalysts: [longCatalyst],
+        tokenomics: ['Lưu hành 19%, FDV cao', 'Ý thừa thứ hai phải bị cắt'],
+        wyckoff: ['Trên Kijun, ATR nén 0.85'],
+      },
+      risk_note: 'Áp lực pha loãng dài hạn.',
+    }),
+  );
+  assert.equal(parsedSections.outlook, 'mixed');
+  assert.match(parsedSections.positioning, /hạ tầng AI phi tập trung/);
+  assert.equal(parsedSections.sections.catalysts[0], longCatalyst);
+  assert.ok(parsedSections.sections.catalysts[0].length > 260);
+  assert.equal(parsedSections.sections.tokenomics, undefined);
+  assert.equal(parsedSections.sections.wyckoff.length, 1);
+  assert.equal(parsedSections.riskNote, 'Áp lực pha loãng dài hạn.');
+
+  const parsedFlat = parseGeminiSummaryResponse(
+    '{"outlook":"bullish","headline":"Động lượng tích cực.","bullets":["Ý 1","Ý 2"]}',
+  );
+  assert.equal(parsedFlat.outlook, 'bullish');
+  assert.equal(parsedFlat.bullets.length, 2);
+
+  const invalidOutlook = parseGeminiSummaryResponse(
+    '{"outlook":"to_the_moon","headline":"Steady progress.","bullets":[]}',
+  );
+  assert.equal(invalidOutlook.outlook, 'neutral');
+  assert.equal(parseGeminiSummaryResponse('{"headline":"","bullets":[]}'), null);
+  assert.equal(parseGeminiSummaryResponse('not json'), null);
 });

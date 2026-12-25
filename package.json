@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 3000",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "backfill:sources": "node scripts/backfill-coin-sources.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.90.1",

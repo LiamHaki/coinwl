@@ -27,6 +27,7 @@ function localApiPlugin() {
           'GOLDRUSH_API_KEY',
           'GEMINI_API_KEY',
           'GEMINI_TIMELINE_MODEL',
+          'SOCIALDATA_API_KEY',
           'SUPABASE_URL',
           'SUPABASE_ANON_KEY',
           'VITE_SUPABASE_URL',

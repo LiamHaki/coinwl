@@ -1,11 +1,27 @@
-import React, { useEffect, useMemo, useRef } from 'react';
-import { ExternalLink, LoaderCircle, RefreshCw } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ExternalLink,
+  LoaderCircle,
+  RefreshCw,
+  Settings2,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import {
   formatEventTime,
+  getEventTypeLabel,
   getSentimentMeta,
+  getSourceChannelLabel,
   matchEventToCandle,
+  normalizeEventType,
   sanitizeEventUrl,
 } from './coinEvents';
+
+function formatShortSourceLabel(event) {
+  const raw = String(event?.sourceLabel || '').trim();
+  if (raw) return raw;
+  return getSourceChannelLabel(event?.sourceChannel || event?.source || 'tree_news');
+}
 
 export default function CoinTimelineSection({
   coin,
@@ -19,8 +35,47 @@ export default function CoinTimelineSection({
   onHoverEvent,
   onRefreshEvents,
   focusScrollNonce,
+  isOwner = false,
+  coinSources = null,
+  isSavingSources = false,
+  isSyncingAI = false,
+  syncStatus = null,
+  onDismissSyncStatus = null,
+  onSaveSources = null,
+  onSyncAI = null,
+  hasSavedAiEvents = false,
+  timelineSyncedAt = null,
+  timelineEmptyNote = '',
+  timelineSummary = null,
+  isSummarizingTimeline = false,
+  summaryError = '',
+  onSummarizeAI = null,
 }) {
   const rowRefs = useRef(new Map());
+  const [panelTab, setPanelTab] = useState('timeline');
+  const [showSources, setShowSources] = useState(false);
+  const [xHandlesInput, setXHandlesInput] = useState('');
+  const [blogUrlsInput, setBlogUrlsInput] = useState('');
+  const [githubUrlInput, setGithubUrlInput] = useState('');
+  const [tokenomistInput, setTokenomistInput] = useState('');
+  const [sourcesError, setSourcesError] = useState('');
+
+  useEffect(() => {
+    setPanelTab('timeline');
+    setShowSources(false);
+    setSourcesError('');
+  }, [coin.symbol]);
+
+  useEffect(() => {
+    if (!showSources) return;
+    const handles = Array.isArray(coinSources?.x_handles) ? coinSources.x_handles : [];
+    const blogs = Array.isArray(coinSources?.blog_urls) ? coinSources.blog_urls : [];
+    setXHandlesInput(handles.join(', '));
+    setBlogUrlsInput(blogs.join('\n'));
+    setGithubUrlInput(coinSources?.github_url || '');
+    setTokenomistInput(coinSources?.tokenomist_slug || '');
+    setSourcesError('');
+  }, [showSources, coinSources]);
 
   useEffect(() => {
     if (!selectedEventId || !focusScrollNonce) return;
@@ -38,6 +93,35 @@ export default function CoinTimelineSection({
     return map;
   }, [candles, events]);
 
+  const handleSaveSourcesSubmit = async (event) => {
+    event.preventDefault();
+    if (!onSaveSources) return;
+    setSourcesError('');
+    try {
+      await onSaveSources({
+        x_handles: xHandlesInput,
+        blog_urls: blogUrlsInput,
+        github_url: githubUrlInput,
+        tokenomist_slug: tokenomistInput,
+      });
+      setShowSources(false);
+    } catch (err) {
+      setSourcesError(err?.message || 'Unable to save sources.');
+    }
+  };
+
+  const subtitle = hasSavedAiEvents || timelineSyncedAt
+    ? `Curated timeline for ${coin.name}. Click any row or pin to highlight.`
+    : `Live news for ${coin.name} from Tree News. Click any row or pin to highlight.`;
+
+  const lastCheckedLabel = timelineSyncedAt
+    ? new Date(timelineSyncedAt).toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    })
+    : '';
+
   return (
     <section className="watchlist-panel coin-timeline-panel" aria-label={`${coin.symbol} project timeline`}>
       <div className="panel-heading coin-timeline-heading">
@@ -48,23 +132,169 @@ export default function CoinTimelineSection({
               {events.length} {events.length === 1 ? 'event' : 'events'}
             </span>
           </div>
-          <p>
-            Live news for {coin.name} from Tree News. Click any row or pin to highlight.
-          </p>
+          <p>{subtitle}</p>
         </div>
 
         <div className="coin-timeline-actions">
+          {isOwner && onSaveSources && (
+            <button
+              type="button"
+              className={`button button-secondary timeline-icon-btn ${showSources ? 'is-active' : ''}`}
+              title="Manage project sources (X handles, Blog/RSS, GitHub)"
+              aria-label="Manage project sources"
+              aria-expanded={showSources}
+              onClick={() => setShowSources((current) => !current)}
+            >
+              <Settings2 size={14} />
+            </button>
+          )}
+          {isOwner && onSyncAI && (
+            <button
+              type="button"
+              className="button button-secondary timeline-action-btn timeline-sync-btn"
+              disabled={isSyncingAI}
+              title="Sync X, Blog/GitHub & Tree News with Gemini AI"
+              onClick={onSyncAI}
+            >
+              {isSyncingAI ? (
+                <LoaderCircle size={13} className="is-spinning" />
+              ) : (
+                <Sparkles size={13} />
+              )}
+              <span>{isSyncingAI ? 'Syncing…' : 'Sync AI'}</span>
+            </button>
+          )}
           <button
             type="button"
-            className="button button-secondary timeline-action-btn"
+            className={`button button-secondary ${isOwner ? 'timeline-icon-btn' : 'timeline-action-btn'}`}
             disabled={isLoadingEvents}
+            title="Refresh live Tree News"
+            aria-label="Refresh timeline"
             onClick={onRefreshEvents}
           >
-            <RefreshCw size={15} className={isLoadingEvents ? 'is-spinning' : ''} />
-            <span>{isLoadingEvents ? 'Loading…' : 'Refresh'}</span>
+            <RefreshCw size={14} className={isLoadingEvents ? 'is-spinning' : ''} />
+            {!isOwner && <span>{isLoadingEvents ? 'Loading…' : 'Refresh'}</span>}
           </button>
         </div>
       </div>
+
+      {isOwner && showSources && (
+        <form className="timeline-sources-drawer" onSubmit={handleSaveSourcesSubmit}>
+          <div className="timeline-sources-head">
+            <span>Coin sources ({coin.symbol})</span>
+            <button
+              type="button"
+              className="timeline-sources-close"
+              aria-label="Close sources"
+              onClick={() => setShowSources(false)}
+            >
+              <X size={14} />
+            </button>
+          </div>
+          <label className="timeline-source-field">
+            <span>X handles (project + founders)</span>
+            <input
+              type="text"
+              value={xHandlesInput}
+              onChange={(e) => setXHandlesInput(e.target.value)}
+              placeholder="HyperliquidX, chameleon_jeff"
+            />
+          </label>
+          <label className="timeline-source-field">
+            <span>Blog / RSS URLs (one per line)</span>
+            <textarea
+              rows={2}
+              value={blogUrlsInput}
+              onChange={(e) => setBlogUrlsInput(e.target.value)}
+              placeholder="https://medium.com/@project&#10;https://project.substack.com"
+            />
+          </label>
+          <label className="timeline-source-field">
+            <span>GitHub repo URL</span>
+            <input
+              type="url"
+              value={githubUrlInput}
+              onChange={(e) => setGithubUrlInput(e.target.value)}
+              placeholder="https://github.com/org/repo"
+            />
+          </label>
+          <label className="timeline-source-field">
+            <span>Tokenomist slug (optional)</span>
+            <input
+              type="text"
+              value={tokenomistInput}
+              onChange={(e) => setTokenomistInput(e.target.value)}
+              placeholder="arbitrum"
+            />
+          </label>
+          {sourcesError && (
+            <p className="timeline-sources-error" role="alert">{sourcesError}</p>
+          )}
+          <div className="timeline-sources-footer">
+            <button
+              type="button"
+              className="button button-secondary timeline-action-btn"
+              onClick={() => setShowSources(false)}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="button button-primary timeline-action-btn"
+              disabled={isSavingSources}
+            >
+              {isSavingSources ? 'Saving…' : 'Save sources'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {syncStatus && (
+        <div
+          className={`timeline-status-banner timeline-sync-banner ${syncStatus.tone === 'error' ? 'is-error' : ''}`}
+          role="status"
+        >
+          <div className="timeline-sync-banner-copy">
+            <span>{syncStatus.message}</span>
+            {Array.isArray(syncStatus.warnings) && syncStatus.warnings.length > 0 && (
+              <small>{syncStatus.warnings[0]}</small>
+            )}
+          </div>
+          {onDismissSyncStatus && (
+            <button
+              type="button"
+              className="timeline-sources-close"
+              aria-label="Dismiss sync status"
+              onClick={onDismissSyncStatus}
+            >
+              <X size={13} />
+            </button>
+          )}
+        </div>
+      )}
+
+      {isOwner && onSummarizeAI && (
+        <div className="timeline-subtabs" role="tablist" aria-label="Project timeline views">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={panelTab === 'timeline'}
+            className={`timeline-subtab ${panelTab === 'timeline' ? 'is-active' : ''}`}
+            onClick={() => setPanelTab('timeline')}
+          >
+            Timeline <span>{events.length}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={panelTab === 'summary'}
+            className={`timeline-subtab ${panelTab === 'summary' ? 'is-active' : ''}`}
+            onClick={() => setPanelTab('summary')}
+          >
+            <Sparkles size={12} /> AI Summary
+          </button>
+        </div>
+      )}
 
       {eventsError && (
         <div className="timeline-status-banner is-error" role="alert">
@@ -72,13 +302,130 @@ export default function CoinTimelineSection({
         </div>
       )}
 
-      {events.length === 0 ? (
+      {isOwner && onSummarizeAI && panelTab === 'summary' ? (
+        <div className="timeline-summary-pane" role="tabpanel">
+          {summaryError && (
+            <div className="timeline-status-banner is-error" role="alert">
+              <span>{summaryError}</span>
+            </div>
+          )}
+
+          {!timelineSummary?.summary ? (
+            <div className="timeline-empty-state timeline-summary-cta">
+              <p className="timeline-empty-headline">Phân tích tổng hợp AI (Preview)</p>
+              <p className="timeline-empty-note">
+                Gemini tổng hợp dữ liệu hiện có của {coin.symbol} (Catalysts &amp; Cơ bản 30D · Phân tích kỹ thuật) bằng tiếng Việt — chỉ xem tạm, không lưu DB.
+              </p>
+              <button
+                type="button"
+                className="button button-primary timeline-action-btn timeline-sync-btn"
+                disabled={isSummarizingTimeline}
+                onClick={onSummarizeAI}
+              >
+                {isSummarizingTimeline ? (
+                  <LoaderCircle size={13} className="is-spinning" />
+                ) : (
+                  <Sparkles size={13} />
+                )}
+                <span>{isSummarizingTimeline ? 'Đang phân tích…' : 'Tạo phân tích AI'}</span>
+              </button>
+            </div>
+          ) : (() => {
+            const s = timelineSummary.summary;
+            const sections = s.sections || {};
+            const sectionDefs = [
+              { key: 'catalysts', title: 'Catalysts & Cơ bản (30D)', items: sections.catalysts || [] },
+              { key: 'wyckoff', title: 'Phân tích kỹ thuật', items: sections.wyckoff || [] },
+            ].filter((sec) => Array.isArray(sec.items) && sec.items.length > 0);
+            const fallbackBullets = !sectionDefs.length && Array.isArray(s.bullets) ? s.bullets : [];
+
+            return (
+              <div className="timeline-summary-card">
+                <div className="timeline-summary-top">
+                  <div className="timeline-summary-badges">
+                    <span className={`timeline-outlook-badge is-${s.outlook}`}>
+                      {s.outlook.charAt(0).toUpperCase() + s.outlook.slice(1)}
+                    </span>
+                    <span className="timeline-count-meta">
+                      {timelineSummary.eventCount} tin · Full Brief
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="button button-secondary timeline-action-btn timeline-sync-btn"
+                    disabled={isSummarizingTimeline}
+                    onClick={onSummarizeAI}
+                  >
+                    {isSummarizingTimeline ? (
+                      <LoaderCircle size={12} className="is-spinning" />
+                    ) : (
+                      <RefreshCw size={12} />
+                    )}
+                    <span>{isSummarizingTimeline ? 'Đang cập nhật…' : 'Tạo lại'}</span>
+                  </button>
+                </div>
+
+                {s.headline && (
+                  <p className="timeline-summary-headline">{s.headline}</p>
+                )}
+
+                {s.positioning && (
+                  <p className="timeline-summary-positioning">{s.positioning}</p>
+                )}
+
+                {sectionDefs.map((sec) => (
+                  <div key={sec.key} className="timeline-summary-section">
+                    <h3 className="timeline-summary-section-title">{sec.title}</h3>
+                    <ul className="timeline-summary-bullets">
+                      {sec.items.map((bullet, idx) => (
+                        <li key={idx}>{bullet}</li>
+                      ))}
+                    </ul>
+                  </div>
+                ))}
+
+                {fallbackBullets.length > 0 && (
+                  <ul className="timeline-summary-bullets">
+                    {fallbackBullets.map((bullet, idx) => (
+                      <li key={idx}>{bullet}</li>
+                    ))}
+                  </ul>
+                )}
+
+                {s.riskNote && (
+                  <div className="timeline-summary-risk">
+                    <strong>Rủi ro / Lưu ý:</strong> {s.riskNote}
+                  </div>
+                )}
+
+                <div className="timeline-summary-meta">
+                  Xem tạm (không lưu DB) · {new Date(timelineSummary.generatedAt).toLocaleTimeString('vi-VN', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    hour12: false,
+                  })} · {timelineSummary.model}
+                </div>
+              </div>
+            );
+          })()}
+        </div>
+      ) : events.length === 0 ? (
         <div className="timeline-empty-state">
           {isLoadingEvents ? (
             <p>
               <LoaderCircle className="is-spinning" size={15} style={{ verticalAlign: 'middle', marginRight: 6 }} />
               Loading live news from Tree News…
             </p>
+          ) : timelineSyncedAt ? (
+            <>
+              <p className="timeline-empty-headline">No major updates in the last 30 days</p>
+              <p className="timeline-empty-note">
+                {timelineEmptyNote || 'Checked tracked sources — no notable product, tokenomics, or exchange catalysts found.'}
+              </p>
+              {lastCheckedLabel && (
+                <span className="timeline-empty-meta">Last AI check: {lastCheckedLabel}</span>
+              )}
+            </>
           ) : (
             <>
               <p>No recent Tree News items found for {coin.symbol}.</p>
@@ -107,6 +454,9 @@ export default function CoinTimelineSection({
             <tbody>
               {events.map((event) => {
                 const sentimentMeta = getSentimentMeta(event.sentiment);
+                const normalizedType = normalizeEventType(event.type);
+                const typeLabel = getEventTypeLabel(normalizedType);
+                const sourceTag = formatShortSourceLabel(event);
                 const isSelected = event.id === selectedEventId;
                 const isHovered = event.id === hoveredEventId;
                 const isInWindow = inWindowMap.get(event.id);
@@ -126,6 +476,14 @@ export default function CoinTimelineSection({
                   >
                     <td className="timeline-cell-time">
                       <span className="timeline-time-value">{formatEventTime(event)}</span>
+                      <span className={`timeline-cat-badge is-${normalizedType}`}>
+                        {typeLabel}
+                      </span>
+                      {sourceTag && (
+                        <span className="timeline-source-tag" title={sourceTag}>
+                          {sourceTag}
+                        </span>
+                      )}
                     </td>
 
                     <td className="timeline-cell-event">
