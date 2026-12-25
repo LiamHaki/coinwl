@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildSocialDataSearchQuery,
+  callGeminiWithFallback,
   extractTreeNewsText,
   filterTreeNewsForCoin,
   mapVerifiedGeminiEvents,
@@ -223,7 +224,7 @@ test('filterTreeNewsForCoin ranks primary and high-importance items before slici
   });
 
   const results = filterTreeNewsForCoin(items, { symbol: 'SOL', name: 'Solana', nowMs: NOW });
-  assert.equal(results.length, 25);
+  assert.equal(results.length, 15);
   assert.ok(results.some((r) => r.url === 'https://x.com/solana/status/999'));
   // Final list is sorted newest first
   assert.ok(results[0].publishedMs >= results[results.length - 1].publishedMs);
@@ -411,4 +412,69 @@ test('parseGeminiSummaryResponse parses positioning, longer What->So What bullet
   assert.equal(invalidOutlook.outlook, 'neutral');
   assert.equal(parseGeminiSummaryResponse('{"headline":"","bullets":[]}'), null);
   assert.equal(parseGeminiSummaryResponse('not json'), null);
+});
+
+test('callGeminiWithFallback falls back on 429/500-504 and TimeoutError, and returns 504 on final timeout', async () => {
+  for (const status of [429, 500, 503, 504]) {
+    const called = [];
+    const fetchMock = async (url) => {
+      called.push(url);
+      if (called.length === 1) {
+        return {
+          ok: false,
+          status,
+          json: async () => ({ error: { message: `HTTP ${status} failure` } }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ candidates: [{ content: { parts: [{ text: '{}' }] } }] }),
+      };
+    };
+    const res = await callGeminiWithFallback({
+      models: ['gemini-primary', 'gemini-fallback'],
+      prompt: 'hi',
+      apiKey: 'test-key',
+      fetchImpl: fetchMock,
+    });
+    assert.equal(res.modelUsed, 'gemini-fallback');
+    assert.equal(called.length, 2);
+  }
+
+  let timeoutCalls = 0;
+  const resTimeoutFallback = await callGeminiWithFallback({
+    models: ['gemini-primary', 'gemini-fallback'],
+    prompt: 'hi',
+    apiKey: 'test-key',
+    fetchImpl: async () => {
+      timeoutCalls += 1;
+      if (timeoutCalls === 1) {
+        const err = new Error('timed out');
+        err.name = 'TimeoutError';
+        throw err;
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ candidates: [{ content: { parts: [{ text: '{}' }] } }] }),
+      };
+    },
+  });
+  assert.equal(resTimeoutFallback.modelUsed, 'gemini-fallback');
+  assert.equal(timeoutCalls, 2);
+
+  await assert.rejects(
+    () => callGeminiWithFallback({
+      models: ['gemini-primary', 'gemini-fallback'],
+      prompt: 'hi',
+      apiKey: 'test-key',
+      fetchImpl: async () => {
+        const err = new Error('timed out');
+        err.name = 'TimeoutError';
+        throw err;
+      },
+    }),
+    (err) => err?.status === 504 && /timed out/i.test(err?.message || ''),
+  );
 });

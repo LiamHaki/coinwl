@@ -7,9 +7,11 @@ const TREE_NEWS_CACHE_TTL_MS = 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_LOOKBACK_DAYS = 30;
 const MAX_LOOKBACK_DAYS = 60;
-const MAX_TREE_ARTICLES = 25;
-const MAX_TOTAL_CANDIDATES = 45;
+const MAX_TREE_ARTICLES = 15;
+const MAX_TOTAL_CANDIDATES = 30;
 const MAX_BLOG_URLS = 4;
+const PRIMARY_GEMINI_TIMEOUT_MS = 12000;
+const FALLBACK_GEMINI_TIMEOUT_MS = 18000;
 
 const NOISE_TITLE_RE = /\b(price prediction|price forecast|technical analysis|chart analysis|top(s)? (crypto )?(gainers?|losers?)|short liquidations?|long liquidations?|liquidation wave|why .* is (up|down) today|best crypto to buy|top \d+ (coins|cryptos|altcoins)|should you buy|is it time to buy)\b/i;
 const X_HANDLE_RE = /^[A-Za-z0-9_]{1,15}$/;
@@ -667,11 +669,19 @@ export function mapVerifiedGeminiEvents(geminiItems, candidatesByRawId, validExi
   return verified.sort((left, right) => Date.parse(right.date) - Date.parse(left.date));
 }
 
-async function callGeminiWithFallback({ models, prompt, apiKey, fetchImpl = fetch }) {
+export async function callGeminiWithFallback({
+  models,
+  prompt,
+  apiKey,
+  fetchImpl = fetch,
+  primaryTimeoutMs = PRIMARY_GEMINI_TIMEOUT_MS,
+  fallbackTimeoutMs = FALLBACK_GEMINI_TIMEOUT_MS,
+}) {
   let lastError = null;
   for (let i = 0; i < models.length; i += 1) {
     const model = models[i];
     const isLast = i === models.length - 1;
+    const timeoutMs = isLast ? fallbackTimeoutMs : primaryTimeoutMs;
     const geminiUrl = `${GEMINI_API_BASE}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
     try {
       const upstream = await fetchImpl(geminiUrl, {
@@ -684,7 +694,7 @@ async function callGeminiWithFallback({ models, prompt, apiKey, fetchImpl = fetc
             responseMimeType: 'application/json',
           },
         }),
-        signal: AbortSignal.timeout(25000),
+        signal: AbortSignal.timeout(timeoutMs),
       });
 
       if (upstream.ok) {
@@ -705,15 +715,21 @@ async function callGeminiWithFallback({ models, prompt, apiKey, fetchImpl = fetc
       err.status = upstream.status;
       lastError = err;
 
-      if (!isLast && (upstream.status === 503 || upstream.status === 429)) {
+      if (!isLast && (upstream.status === 429 || (upstream.status >= 500 && upstream.status <= 504))) {
         continue;
       }
       throw err;
     } catch (err) {
       lastError = err;
       const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError';
-      if (!isLast && isTimeout) {
+      const isNetworkErr = err?.name === 'TypeError';
+      if (!isLast && (isTimeout || isNetworkErr)) {
         continue;
+      }
+      if (isTimeout) {
+        const timeoutErr = new Error('Gemini API timed out. Please try again.');
+        timeoutErr.status = 504;
+        throw timeoutErr;
       }
       throw err;
     }

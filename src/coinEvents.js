@@ -587,6 +587,25 @@ export async function replaceSupabaseCoinEvents(symbol, events, source = 'import
   return { error: insertError };
 }
 
+async function parseApiJsonOrThrow(response, label, timeoutMessage) {
+  const contentType = response.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    if (response.status === 504) {
+      throw new Error(timeoutMessage);
+    }
+    if (response.status >= 500) {
+      throw new Error(`${label} server error (HTTP ${response.status}) — please try again.`);
+    }
+    throw new Error(`${label} (/api/events) is not available on this host.`);
+  }
+
+  const payload = await response.json();
+  if (!response.ok) {
+    throw new Error(payload?.error || `${label} returned HTTP ${response.status}.`);
+  }
+  return payload;
+}
+
 export async function syncCoinTimelineWithAI({
   coin,
   metadata,
@@ -629,15 +648,11 @@ export async function syncCoinTimelineWithAI({
     }),
   });
 
-  const contentType = response.headers.get('content-type') || '';
-  if (!contentType.includes('application/json')) {
-    throw new Error('Timeline API (/api/events) is not available on this host.');
-  }
-
-  const payload = await response.json();
-  if (!response.ok) {
-    throw new Error(payload?.error || `Timeline sync API returned HTTP ${response.status}.`);
-  }
+  const payload = await parseApiJsonOrThrow(
+    response,
+    'Timeline sync API',
+    'Server timeout (HTTP 504) — Sync AI took too long. Click Sync AI to retry.',
+  );
 
   const rawList = Array.isArray(payload.rawEvents) ? payload.rawEvents : [];
   const parsed = rawList.length ? parseEventsJson(JSON.stringify(rawList)) : { events: [], errors: [] };
@@ -699,15 +714,11 @@ export async function summarizeCoinTimelineWithAI({
     }),
   });
 
-  const contentType = response.headers.get('content-type') || '';
-  if (!contentType.includes('application/json')) {
-    throw new Error('Summary API (/api/events) is not available on this host.');
-  }
-
-  const payload = await response.json();
-  if (!response.ok) {
-    throw new Error(payload?.error || `Summary API returned HTTP ${response.status}.`);
-  }
+  const payload = await parseApiJsonOrThrow(
+    response,
+    'Summary API',
+    'Server timeout (HTTP 504) — AI Summary phản hồi quá lâu. Bấm Tạo lại để thử lại.',
+  );
 
   return {
     summary: payload.summary,
