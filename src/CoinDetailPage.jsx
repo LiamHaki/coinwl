@@ -122,7 +122,7 @@ function getThemeColors(theme) {
     areaBottom: isDark ? 'rgba(109, 213, 140, 0.0)' : 'rgba(46, 111, 84, 0.0)',
     areaTopDown: isDark ? 'rgba(242, 139, 130, 0.26)' : 'rgba(184, 74, 74, 0.22)',
     areaBottomDown: isDark ? 'rgba(242, 139, 130, 0.0)' : 'rgba(184, 74, 74, 0.0)',
-    kijun: isDark ? '#a855f7' : '#9333ea',
+    kijun: '#d92d20',
   };
 }
 

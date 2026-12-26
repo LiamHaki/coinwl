@@ -1,7 +1,7 @@
 export const INDICATOR_STORAGE_KEY = 'coinwatch-chart-indicators-v1';
 
 export const DEFAULT_INDICATORS = [
-  { id: 'kijun26', kind: 'kijun', label: 'Kijun', enabled: true, period: 26, color: '#a855f7', group: 'overlay' },
+  { id: 'kijun26', kind: 'kijun', label: 'Kijun', enabled: true, period: 26, color: '#d92d20', group: 'overlay' },
   { id: 'ichimoku', kind: 'ichimoku', label: 'Ichimoku Cloud', enabled: false, tenkan: 9, kijun: 26, senkouB: 52, group: 'overlay' },
   { id: 'rsi', kind: 'rsi', label: 'RSI', enabled: false, period: 14, color: '#a855f7', group: 'oscillator' },
   { id: 'macd', kind: 'macd', label: 'MACD', enabled: false, fast: 12, slow: 26, signal: 9, group: 'oscillator' },
