@@ -122,7 +122,7 @@ function getThemeColors(theme) {
     areaBottom: isDark ? 'rgba(109, 213, 140, 0.0)' : 'rgba(46, 111, 84, 0.0)',
     areaTopDown: isDark ? 'rgba(242, 139, 130, 0.26)' : 'rgba(184, 74, 74, 0.22)',
     areaBottomDown: isDark ? 'rgba(242, 139, 130, 0.0)' : 'rgba(184, 74, 74, 0.0)',
-    kijun: isDark ? '#8AB4F8' : '#163A4A',
+    kijun: isDark ? '#a855f7' : '#9333ea',
   };
 }
 
@@ -193,7 +193,6 @@ export default function CoinDetailPage({
 }) {
   const [timeframe, setTimeframe] = useState('1d');
   const [chartType, setChartType] = useState('candles');
-  const [showKijun, setShowKijun] = useState(true);
   const [candles, setCandles] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [isLoadingOlder, setIsLoadingOlder] = useState(false);
@@ -709,9 +708,15 @@ export default function CoinDetailPage({
     };
   }, [candles]);
 
+  const kijunIndicator = useMemo(
+    () => indicators.find((item) => item.kind === 'kijun') || null,
+    [indicators],
+  );
+  const showKijun = Boolean(kijunIndicator?.enabled);
+  const kijunPeriod = kijunIndicator?.period || 26;
   const kijunPoints = useMemo(
-    () => (showKijun ? computeKijunSeries(candles, 26) : []),
-    [candles, showKijun],
+    () => (showKijun ? computeKijunSeries(candles, kijunPeriod) : []),
+    [candles, showKijun, kijunPeriod],
   );
   const kijunByTime = useMemo(
     () => new Map(kijunPoints.map((point) => [point.time, point.value])),
@@ -1173,7 +1178,7 @@ export default function CoinDetailPage({
         lastValueVisible: true,
         crosshairMarkerVisible: true,
         priceFormat,
-        title: 'KJ 26',
+        title: `KJ ${kijunPeriod}`,
       });
       kijunSeries.setData(kijunPoints);
       kijunSeriesRef.current = kijunSeries;
@@ -1254,31 +1259,45 @@ export default function CoinDetailPage({
           priceFormat,
         };
         const isDarkTheme = theme === 'dark';
-        const tenkanColor = isDarkTheme ? 'rgba(56, 189, 248, 0.48)' : 'rgba(14, 165, 233, 0.48)';
-        const chikouColor = isDarkTheme ? 'rgba(167, 139, 250, 0.42)' : 'rgba(139, 92, 246, 0.45)';
-        const spanAColor = isDarkTheme ? 'rgba(74, 222, 128, 0.28)' : 'rgba(22, 163, 74, 0.30)';
-        const spanBColor = isDarkTheme ? 'rgba(248, 113, 113, 0.28)' : 'rgba(220, 38, 38, 0.30)';
+        const tenkanColor = 'rgba(41, 98, 255, 0.80)';
+        const kijunColor = '#d92d20';
+        const chikouColor = 'rgba(76, 175, 80, 0.80)';
+        const spanBColor = isDarkTheme ? 'rgba(229, 152, 155, 0.78)' : 'rgba(219, 112, 147, 0.78)';
         if (data.tenkan?.length) {
           registerSeries(chart.addSeries(LineSeries, { ...opts, color: tenkanColor, lineWidth: 1 })).setData(data.tenkan);
         }
         if (data.kijun?.length) {
-          registerSeries(chart.addSeries(LineSeries, { ...opts, color: '#f59e0b', lineWidth: 1.5 })).setData(data.kijun);
+          registerSeries(chart.addSeries(LineSeries, { ...opts, color: kijunColor, lineWidth: 2 })).setData(data.kijun);
         }
         if (data.chikou?.length) {
           registerSeries(chart.addSeries(LineSeries, { ...opts, color: chikouColor, lineWidth: 1 })).setData(data.chikou);
         }
         let senkouASeries = null;
         if (data.senkouA?.length) {
-          senkouASeries = registerSeries(chart.addSeries(LineSeries, { ...opts, color: spanAColor, lineWidth: 1 }));
+          // Keep Senkou A data attached invisibly so time scale & autoscale stay aligned with the cloud
+          senkouASeries = registerSeries(chart.addSeries(LineSeries, {
+            ...opts,
+            color: 'rgba(0, 0, 0, 0)',
+            lineVisible: false,
+            lineWidth: 1,
+          }));
           senkouASeries.setData(data.senkouA);
         }
+        let senkouBSeries = null;
         if (data.senkouB?.length) {
-          registerSeries(chart.addSeries(LineSeries, { ...opts, color: spanBColor, lineWidth: 1 })).setData(data.senkouB);
+          senkouBSeries = registerSeries(chart.addSeries(LineSeries, {
+            ...opts,
+            color: spanBColor,
+            lineWidth: 1,
+            lineStyle: LineStyle.Dashed,
+          }));
+          senkouBSeries.setData(data.senkouB);
         }
-        if (senkouASeries && data.cloud?.length) {
-          senkouASeries.attachPrimitive(new IchimokuCloudPrimitive(data.cloud, {
-            bullishFill: isDarkTheme ? 'rgba(34, 197, 94, 0.09)' : 'rgba(22, 163, 74, 0.08)',
-            bearishFill: isDarkTheme ? 'rgba(239, 68, 68, 0.09)' : 'rgba(220, 38, 38, 0.08)',
+        const cloudHostSeries = senkouASeries || senkouBSeries;
+        if (cloudHostSeries && data.cloud?.length) {
+          cloudHostSeries.attachPrimitive(new IchimokuCloudPrimitive(data.cloud, {
+            bullishFill: 'rgba(67, 160, 71, 0.20)',
+            bearishFill: 'rgba(239, 83, 80, 0.20)',
           }));
         }
       }
@@ -1412,7 +1431,7 @@ export default function CoinDetailPage({
       shouldFitRef.current = false;
     }
     setChartRevision((n) => n + 1);
-  }, [candles, chartHeight, chartType, computedIndicators, theme, kijunValue, isWindowPositive, showKijun, kijunPoints, timeframeConfig.isDaily]);
+  }, [candles, chartHeight, chartType, computedIndicators, theme, kijunValue, isWindowPositive, showKijun, kijunPeriod, kijunPoints, timeframeConfig.isDaily]);
 
   return (
     <div className="coin-detail-view">
@@ -1676,14 +1695,6 @@ export default function CoinDetailPage({
             </div>
             {chartType !== 'tradingview' && (
               <>
-                <button
-                  type="button"
-                  className={`chart-indicator-toggle ${showKijun ? 'is-active' : ''}`}
-                  aria-pressed={showKijun}
-                  onClick={() => setShowKijun((current) => !current)}
-                >
-                  KJ 26
-                </button>
                 <div className="indicators-menu-wrap" ref={indicatorsMenuRef}>
                   <button
                     type="button"
@@ -1829,7 +1840,7 @@ export default function CoinDetailPage({
                 <span>C <strong>{formatPrice(activeCandle.close)}</strong></span>
                 <span>V <strong>{formatCompact(activeCandle.volume)}</strong></span>
                 {activeKijun !== null && (
-                  <span className="ohlc-kijun">KJ 26 <strong>{formatPrice(activeKijun)}</strong></span>
+                  <span className="ohlc-kijun">KJ {kijunPeriod} <strong>{formatPrice(activeKijun)}</strong></span>
                 )}
                 {indicatorReadoutMaps.map((entry) => {
                   const val = entry.map.get(activeCandle.time);

@@ -1,14 +1,7 @@
 export const INDICATOR_STORAGE_KEY = 'coinwatch-chart-indicators-v1';
 
 export const DEFAULT_INDICATORS = [
-  { id: 'ema20', kind: 'ema', label: 'EMA', enabled: false, period: 20, color: '#f59e0b', group: 'overlay' },
-  { id: 'ema50', kind: 'ema', label: 'EMA', enabled: false, period: 50, color: '#3b82f6', group: 'overlay' },
-  { id: 'ema200', kind: 'ema', label: 'EMA', enabled: false, period: 200, color: '#a855f7', group: 'overlay' },
-  { id: 'sma50', kind: 'sma', label: 'SMA', enabled: false, period: 50, color: '#ec4899', group: 'overlay' },
-  { id: 'sma200', kind: 'sma', label: 'SMA', enabled: false, period: 200, color: '#14b8a6', group: 'overlay' },
-  { id: 'bb', kind: 'bb', label: 'Bollinger Bands', enabled: false, period: 20, stdDev: 2, color: '#6366f1', group: 'overlay' },
-  { id: 'vwap', kind: 'vwap', label: 'VWAP', enabled: false, color: '#eab308', group: 'overlay' },
-  { id: 'supertrend', kind: 'supertrend', label: 'Supertrend', enabled: false, period: 10, multiplier: 3, group: 'overlay' },
+  { id: 'kijun26', kind: 'kijun', label: 'Kijun', enabled: true, period: 26, color: '#a855f7', group: 'overlay' },
   { id: 'ichimoku', kind: 'ichimoku', label: 'Ichimoku Cloud', enabled: false, tenkan: 9, kijun: 26, senkouB: 52, group: 'overlay' },
   { id: 'rsi', kind: 'rsi', label: 'RSI', enabled: false, period: 14, color: '#a855f7', group: 'oscillator' },
   { id: 'macd', kind: 'macd', label: 'MACD', enabled: false, fast: 12, slow: 26, signal: 9, group: 'oscillator' },
