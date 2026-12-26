@@ -217,6 +217,13 @@ function formatCompactUsdAxis(value) {
   return `${sign}$${abs.toFixed(0)}`;
 }
 
+function getDefaultVisibleBars(timeframeId) {
+  if (timeframeId === '1w' || timeframeId === '1M') return 120;
+  if (timeframeId === '1h') return 168;
+  if (timeframeId === '15m' || timeframeId === '5m') return 150;
+  return 180;
+}
+
 export default function CoinDetailPage({
   coin,
   ticker,
@@ -354,8 +361,6 @@ export default function CoinDetailPage({
     setIsLoadingOlder(false);
     setHasMoreOlder(false);
     hasMoreOlderRef.current = false;
-    shouldFitRef.current = true;
-    preserveRangeRef.current = null;
     setIsLoading(true);
     setError('');
     try {
@@ -365,6 +370,8 @@ export default function CoinDetailPage({
         setCandles([]);
         setError('No chart candles returned by the exchange for this interval.');
       } else {
+        shouldFitRef.current = true;
+        preserveRangeRef.current = null;
         setCandles(page.candles);
         hasMoreOlderRef.current = page.hasMore;
         setHasMoreOlder(page.hasMore);
@@ -1819,22 +1826,29 @@ export default function CoinDetailPage({
       });
     }
 
+    const applyDefaultVisibleRange = () => {
+      const hasIchimoku = computedIndicators.some((entry) => entry.ind.kind === 'ichimoku');
+      const rightPad = hasIchimoku ? 30 : 12;
+      const defaultBars = getDefaultVisibleBars(timeframe);
+      const lastIdx = Math.max(0, candles.length - 1);
+      const from = Math.max(0, lastIdx - defaultBars + 1);
+      const to = lastIdx + rightPad;
+      chart.timeScale().setVisibleLogicalRange({ from, to });
+    };
+
     if (preserveRangeRef.current) {
       chart.timeScale().setVisibleLogicalRange(preserveRangeRef.current);
       preserveRangeRef.current = null;
     } else if (shouldFitRef.current) {
-      const hasIchimoku = computedIndicators.some((entry) => entry.ind.kind === 'ichimoku');
-      const rightPad = hasIchimoku ? 30 : 12;
-      chart.timeScale().setVisibleLogicalRange({
-        from: 0,
-        to: Math.max(0, candles.length - 1) + rightPad,
-      });
+      applyDefaultVisibleRange();
       shouldFitRef.current = false;
-    } else if (existingRange) {
+    } else if (existingRange && existingRange.from <= candles.length + 60) {
       chart.timeScale().setVisibleLogicalRange(existingRange);
+    } else {
+      applyDefaultVisibleRange();
     }
     setChartRevision((n) => n + 1);
-  }, [candles, chartHeight, chartType, computedIndicators, theme, kijunValue, isWindowPositive, showKijun, kijunPeriod, kijunPoints, timeframeConfig.isDaily]);
+  }, [candles, chartHeight, chartType, computedIndicators, theme, kijunValue, isWindowPositive, showKijun, kijunPeriod, kijunPoints, timeframe, timeframeConfig.isDaily]);
 
   return (
     <div className="coin-detail-view">
