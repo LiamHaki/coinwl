@@ -26,7 +26,6 @@ import {
   Maximize2,
   MessageSquare,
   Minimize2,
-  PanelRight,
   RefreshCw,
   SlidersHorizontal,
   ThumbsDown,
@@ -195,17 +194,19 @@ function formatCandleTime(timeSec, isDaily) {
 const DERIVATIVES_CACHE_TTL_MS = 60 * 1000;
 const derivativesCache = new Map();
 const footprintCache = new Map();
-const DATA_WINDOW_STORAGE_KEY = 'coinwatch-chart-data-window-v1';
 
-function loadDataWindowPref() {
-  if (typeof window === 'undefined') return true;
-  try {
-    const raw = window.localStorage.getItem(DATA_WINDOW_STORAGE_KEY);
-    if (raw === '0' || raw === 'false') return false;
-    return true;
-  } catch {
-    return true;
+function getReadableAxisTextColor(color) {
+  const s = String(color || '').trim();
+  const hex = s.match(/^#([0-9a-f]{6})$/i);
+  if (hex) {
+    const num = parseInt(hex[1], 16);
+    const r = (num >> 16) & 255;
+    const g = (num >> 8) & 255;
+    const b = num & 255;
+    const brightness = (r * 299 + g * 587 + b * 114) / 1000;
+    return brightness > 155 ? '#111827' : '#ffffff';
   }
+  return '#ffffff';
 }
 
 function formatSignedCompactUsd(value) {
@@ -300,19 +301,6 @@ export default function CoinDetailPage({
   const [isLoadingFootprint, setIsLoadingFootprint] = useState(false);
   const [isChartFullscreen, setIsChartFullscreen] = useState(false);
   const isChartFullscreenRef = useRef(false);
-  const [showDataWindow, setShowDataWindow] = useState(loadDataWindowPref);
-
-  const handleToggleDataWindow = useCallback(() => {
-    setShowDataWindow((current) => {
-      const next = !current;
-      try {
-        window.localStorage.setItem(DATA_WINDOW_STORAGE_KEY, next ? '1' : '0');
-      } catch {
-        // Ignore storage quota errors
-      }
-      return next;
-    });
-  }, []);
 
   useEffect(() => {
     isChartFullscreenRef.current = isChartFullscreen;
@@ -368,6 +356,7 @@ export default function CoinDetailPage({
   const volumeSeriesRef = useRef(null);
   const kijunLineRef = useRef(null);
   const indicatorSeriesRef = useRef([]);
+  const hoverAxisTrackersRef = useRef([]);
   const candlesRef = useRef([]);
   const candlesByTimeRef = useRef(new Map());
   const requestIdRef = useRef(0);
@@ -1172,286 +1161,6 @@ export default function CoinDetailPage({
     ? ((activeCandle.close - activeCandle.open) / activeCandle.open) * 100
     : null;
 
-  const dataWindowSections = useMemo(() => {
-    if (!activeCandle) return [];
-    const t = activeCandle.time;
-    const priceTone = activeCandle.close >= activeCandle.open ? 'pos' : 'neg';
-
-    const priceRows = [
-      { id: 'open', label: 'Open', value: formatPrice(activeCandle.open) },
-      { id: 'high', label: 'High', value: formatPrice(activeCandle.high) },
-      { id: 'low', label: 'Low', value: formatPrice(activeCandle.low) },
-      { id: 'close', label: 'Close', value: formatPrice(activeCandle.close), tone: priceTone },
-      {
-        id: 'change',
-        label: 'Change',
-        value: activeCandleChange !== null ? formatPercent(activeCandleChange) : '—',
-        tone: activeCandleChange === null ? undefined : (activeCandleChange >= 0 ? 'pos' : 'neg'),
-      },
-      { id: 'volume', label: 'Volume', value: formatCompact(activeCandle.volume) },
-    ];
-
-    const flowRows = [];
-    const techRows = [];
-
-    if (showKijun) {
-      techRows.push({
-        id: 'kijun-main',
-        label: `Kijun ${kijunPeriod}`,
-        color: '#d92d20',
-        value: activeKijun !== null ? formatPrice(activeKijun) : '—',
-      });
-    }
-
-    for (const { ind, data } of computedIndicators) {
-      if (ind.kind === 'volumeDelta') {
-        const pt = Array.isArray(data) ? data.find((p) => p.time === t) : null;
-        flowRows.push({
-          id: `${ind.id}-delta`,
-          label: 'Delta',
-          value: pt && Number.isFinite(pt.value) ? formatSignedCompactUsd(pt.value) : '—',
-          tone: pt && Number.isFinite(pt.value) ? (pt.value >= 0 ? 'pos' : 'neg') : undefined,
-        });
-        flowRows.push({
-          id: `${ind.id}-buy`,
-          label: 'Buy Vol',
-          color: '#22c55e',
-          value: pt && Number.isFinite(pt.buy) ? formatCompact(pt.buy) : '—',
-        });
-        flowRows.push({
-          id: `${ind.id}-sell`,
-          label: 'Sell Vol',
-          color: '#ef4444',
-          value: pt && Number.isFinite(pt.sell) ? formatCompact(pt.sell) : '—',
-        });
-      } else if (ind.kind === 'cvd') {
-        const pt = Array.isArray(data) ? data.find((p) => p.time === t) : null;
-        flowRows.push({
-          id: ind.id,
-          label: 'CVD',
-          color: ind.color,
-          value: pt && Number.isFinite(pt.value) ? formatSignedCompactUsd(pt.value) : '—',
-        });
-      } else if (ind.kind === 'spotPerpCvd') {
-        const spotPt = data?.spot?.find((p) => p.time === t);
-        const perpPt = data?.perp?.find((p) => p.time === t);
-        flowRows.push({
-          id: `${ind.id}-spot`,
-          label: 'Spot CVD',
-          color: '#22c55e',
-          value: spotPt && Number.isFinite(spotPt.value) ? formatSignedCompactUsd(spotPt.value) : '—',
-        });
-        flowRows.push({
-          id: `${ind.id}-perp`,
-          label: 'Perp CVD',
-          color: '#f59e0b',
-          value: perpPt && Number.isFinite(perpPt.value) ? formatSignedCompactUsd(perpPt.value) : '—',
-        });
-      } else if (ind.kind === 'openInterest') {
-        const pt = Array.isArray(data) ? data.find((p) => p.time === t) : null;
-        flowRows.push({
-          id: ind.id,
-          label: 'OI',
-          color: ind.color,
-          value: pt && Number.isFinite(pt.oiUsd) ? formatCompact(pt.oiUsd) : '—',
-        });
-      } else if (ind.kind === 'fundingRate') {
-        const pt = Array.isArray(data) ? data.find((p) => p.time === t) : null;
-        const pct = pt && Number.isFinite(pt.rate) ? pt.rate * 100 : null;
-        flowRows.push({
-          id: ind.id,
-          label: 'Funding',
-          value: pct !== null ? `${pct > 0 ? '+' : ''}${pct.toFixed(4)}%` : '—',
-          tone: pct !== null ? (pct >= 0 ? 'pos' : 'neg') : undefined,
-        });
-      } else if (ind.kind === 'footprint') {
-        const fp = Array.isArray(data) ? data.find((p) => p.time === t) : null;
-        const pocBin = fp?.rows?.[fp.pocIndex];
-        const pocPrice = pocBin ? (pocBin.priceLow + pocBin.priceHigh) / 2 : null;
-        flowRows.push({
-          id: `${ind.id}-poc`,
-          label: 'FP POC',
-          color: ind.color,
-          value: Number.isFinite(pocPrice) ? formatPrice(pocPrice) : '—',
-        });
-        flowRows.push({
-          id: `${ind.id}-buy`,
-          label: 'FP Buy',
-          color: '#22c55e',
-          value: fp && Number.isFinite(fp.totalBuy) ? formatCompact(fp.totalBuy) : '—',
-        });
-        flowRows.push({
-          id: `${ind.id}-sell`,
-          label: 'FP Sell',
-          color: '#ef4444',
-          value: fp && Number.isFinite(fp.totalSell) ? formatCompact(fp.totalSell) : '—',
-        });
-        flowRows.push({
-          id: `${ind.id}-delta`,
-          label: 'FP Delta',
-          value: fp && Number.isFinite(fp.delta) ? formatSignedCompactUsd(fp.delta) : '—',
-          tone: fp && Number.isFinite(fp.delta) ? (fp.delta >= 0 ? 'pos' : 'neg') : undefined,
-        });
-      } else if (ind.kind === 'orderbookLiquidity') {
-        const ob = derivativesData?.orderbook;
-        flowRows.push({
-          id: `${ind.id}-ratio`,
-          label: 'Bid/Ask ±5%',
-          color: '#22c55e',
-          value: Number.isFinite(ob?.bidRatio5Pct)
-            ? `${(ob.bidRatio5Pct * 100).toFixed(0)}% / ${((1 - ob.bidRatio5Pct) * 100).toFixed(0)}%`
-            : '—',
-        });
-        if (ob?.topBidWall) {
-          flowRows.push({
-            id: `${ind.id}-bid-wall`,
-            label: 'Top Bid',
-            color: '#22c55e',
-            value: `${formatPrice(ob.topBidWall.price)} (${formatCompact(ob.topBidWall.usd)})`,
-          });
-        }
-        if (ob?.topAskWall) {
-          flowRows.push({
-            id: `${ind.id}-ask-wall`,
-            label: 'Top Ask',
-            color: '#ef4444',
-            value: `${formatPrice(ob.topAskWall.price)} (${formatCompact(ob.topAskWall.usd)})`,
-          });
-        }
-      } else if (ind.kind === 'ichimoku') {
-        const tenkanPt = data?.tenkan?.find((p) => p.time === t);
-        const kijunPt = data?.kijun?.find((p) => p.time === t);
-        const spanAPt = data?.senkouA?.find((p) => p.time === t);
-        const spanBPt = data?.senkouB?.find((p) => p.time === t);
-        const chikouPt = data?.chikou?.find((p) => p.time === t);
-        techRows.push({
-          id: `${ind.id}-tenkan`,
-          label: 'Tenkan',
-          color: 'rgba(41, 98, 255, 0.9)',
-          value: tenkanPt ? formatPrice(tenkanPt.value) : '—',
-        });
-        techRows.push({
-          id: `${ind.id}-kijun`,
-          label: 'Ichi Kijun',
-          color: '#d92d20',
-          value: kijunPt ? formatPrice(kijunPt.value) : '—',
-        });
-        techRows.push({
-          id: `${ind.id}-spana`,
-          label: 'Span A',
-          value: spanAPt ? formatPrice(spanAPt.value) : '—',
-        });
-        techRows.push({
-          id: `${ind.id}-spanb`,
-          label: 'Span B',
-          color: '#e5989b',
-          value: spanBPt ? formatPrice(spanBPt.value) : '—',
-        });
-        techRows.push({
-          id: `${ind.id}-chikou`,
-          label: 'Chikou',
-          color: 'rgba(76, 175, 80, 0.9)',
-          value: chikouPt ? formatPrice(chikouPt.value) : '—',
-        });
-      } else if (ind.kind === 'rsi') {
-        const pt = Array.isArray(data) ? data.find((p) => p.time === t) : null;
-        techRows.push({
-          id: ind.id,
-          label: `RSI ${ind.period}`,
-          color: ind.color,
-          value: pt && Number.isFinite(pt.value) ? pt.value.toFixed(1) : '—',
-        });
-      } else if (ind.kind === 'macd') {
-        const macdPt = data?.macd?.find((p) => p.time === t);
-        const sigPt = data?.signal?.find((p) => p.time === t);
-        const histPt = data?.histogram?.find((p) => p.time === t);
-        techRows.push({
-          id: `${ind.id}-macd`,
-          label: 'MACD',
-          color: '#3b82f6',
-          value: macdPt && Number.isFinite(macdPt.value) ? macdPt.value.toFixed(4) : '—',
-        });
-        techRows.push({
-          id: `${ind.id}-sig`,
-          label: 'Signal',
-          color: '#f59e0b',
-          value: sigPt && Number.isFinite(sigPt.value) ? sigPt.value.toFixed(4) : '—',
-        });
-        techRows.push({
-          id: `${ind.id}-hist`,
-          label: 'Hist',
-          value: histPt && Number.isFinite(histPt.value) ? histPt.value.toFixed(4) : '—',
-          tone: histPt && Number.isFinite(histPt.value) ? (histPt.value >= 0 ? 'pos' : 'neg') : undefined,
-        });
-      } else if (ind.kind === 'atr') {
-        const pt = Array.isArray(data) ? data.find((p) => p.time === t) : null;
-        techRows.push({
-          id: ind.id,
-          label: `ATR ${ind.period}`,
-          color: ind.color,
-          value: pt && Number.isFinite(pt.value) ? formatPrice(pt.value) : '—',
-        });
-      } else if (ind.kind === 'stochRsi') {
-        const kPt = data?.k?.find((p) => p.time === t);
-        const dPt = data?.d?.find((p) => p.time === t);
-        techRows.push({
-          id: `${ind.id}-k`,
-          label: 'Stoch %K',
-          color: '#3b82f6',
-          value: kPt && Number.isFinite(kPt.value) ? kPt.value.toFixed(1) : '—',
-        });
-        techRows.push({
-          id: `${ind.id}-d`,
-          label: 'Stoch %D',
-          color: '#f59e0b',
-          value: dPt && Number.isFinite(dPt.value) ? dPt.value.toFixed(1) : '—',
-        });
-      } else if (ind.kind === 'vsBtc') {
-        const pt = data?.points?.find((p) => p.time === t);
-        const label = `VS BTC ${data?.windowLabel || `${ind.period || 14}D`}`;
-        techRows.push({
-          id: `${ind.id}-spread`,
-          label,
-          value: pt && Number.isFinite(pt.spreadPct) ? formatPercent(pt.spreadPct) : '—',
-          tone: pt && Number.isFinite(pt.spreadPct) ? (pt.spreadPct >= 0 ? 'pos' : 'neg') : undefined,
-        });
-        techRows.push({
-          id: `${ind.id}-coin`,
-          label: coin.symbol,
-          value: pt && Number.isFinite(pt.coinPct) ? formatPercent(pt.coinPct) : '—',
-          tone: pt && Number.isFinite(pt.coinPct) ? (pt.coinPct >= 0 ? 'pos' : 'neg') : undefined,
-        });
-        techRows.push({
-          id: `${ind.id}-btc`,
-          label: 'BTC',
-          value: pt && Number.isFinite(pt.btcPct) ? formatPercent(pt.btcPct) : '—',
-          tone: pt && Number.isFinite(pt.btcPct) ? (pt.btcPct >= 0 ? 'pos' : 'neg') : undefined,
-        });
-      }
-    }
-
-    const sections = [{ id: 'price', title: 'Price & Volume', rows: priceRows }];
-    if (flowRows.length) {
-      sections.push({ id: 'flow', title: 'Order Flow & Derivatives', rows: flowRows });
-    }
-    if (techRows.length) {
-      sections.push({ id: 'tech', title: 'Overlays & Technicals', rows: techRows });
-    }
-    return sections;
-  }, [
-    activeCandle,
-    activeCandleChange,
-    activeKijun,
-    coin.symbol,
-    computedIndicators,
-    derivativesData?.orderbook,
-    formatCompact,
-    formatPercent,
-    formatPrice,
-    kijunPeriod,
-    showKijun,
-  ]);
-
   const currentPrice = ticker?.price ?? (candles.length ? candles[candles.length - 1].close : NaN);
   const isWindowPositive = (windowStats.change ?? 0) >= 0;
   const kijunValue = Number.isFinite(kijunSignal?.kijunValue) ? kijunSignal.kijunValue : null;
@@ -1614,12 +1323,86 @@ export default function CoinDetailPage({
 
     chartRef.current = chart;
 
+    const syncHoverAxisLabels = (timeSec) => {
+      const trackers = hoverAxisTrackersRef.current;
+      if (!trackers.length) return;
+      if (timeSec === null || timeSec === undefined) {
+        for (const tracker of trackers) {
+          if (tracker.hoverLine) {
+            try {
+              tracker.series.removePriceLine(tracker.hoverLine);
+            } catch {
+              // Ignore if series was already removed
+            }
+            tracker.hoverLine = null;
+          }
+          if (tracker.lastValueHidden) {
+            try {
+              tracker.series.applyOptions({ lastValueVisible: true });
+            } catch {
+              // Ignore if series was already removed
+            }
+            tracker.lastValueHidden = false;
+          }
+        }
+        return;
+      }
+
+      for (const tracker of trackers) {
+        const entry = tracker.valueMap.get(timeSec);
+        if (!tracker.lastValueHidden) {
+          try {
+            tracker.series.applyOptions({ lastValueVisible: false });
+          } catch {
+            // Ignore if series was already removed
+          }
+          tracker.lastValueHidden = true;
+        }
+        if (entry && Number.isFinite(entry.value)) {
+          const badgeColor = entry.color || tracker.defaultColor;
+          const textColor = getReadableAxisTextColor(badgeColor);
+          try {
+            if (!tracker.hoverLine) {
+              tracker.hoverLine = tracker.series.createPriceLine({
+                price: entry.value,
+                color: badgeColor,
+                lineWidth: 1,
+                lineVisible: false,
+                axisLabelVisible: true,
+                axisLabelColor: badgeColor,
+                axisLabelTextColor: textColor,
+                title: tracker.title,
+              });
+            } else {
+              tracker.hoverLine.applyOptions({
+                price: entry.value,
+                color: badgeColor,
+                axisLabelColor: badgeColor,
+                axisLabelTextColor: textColor,
+              });
+            }
+          } catch {
+            tracker.hoverLine = null;
+          }
+        } else if (tracker.hoverLine) {
+          try {
+            tracker.series.removePriceLine(tracker.hoverLine);
+          } catch {
+            // Ignore if series was already removed
+          }
+          tracker.hoverLine = null;
+        }
+      }
+    };
+
     const handleCrosshairMove = (param) => {
       if (!param || !param.time) {
+        syncHoverAxisLabels(null);
         setHoveredCandle(null);
         return;
       }
       const match = candlesByTimeRef.current.get(param.time) || null;
+      syncHoverAxisLabels(match ? match.time : null);
       setHoveredCandle(match);
     };
     chart.subscribeCrosshairMove(handleCrosshairMove);
@@ -1642,6 +1425,7 @@ export default function CoinDetailPage({
       volumeSeriesRef.current = null;
       kijunLineRef.current = null;
       indicatorSeriesRef.current = [];
+      hoverAxisTrackersRef.current = [];
       chartRef.current = null;
       chart.remove();
     };
@@ -1704,6 +1488,7 @@ export default function CoinDetailPage({
       }
     }
     indicatorSeriesRef.current = [];
+    hoverAxisTrackersRef.current = [];
     while (chart.panes().length > 1) {
       chart.removePane(chart.panes().length - 1);
     }
@@ -1796,6 +1581,42 @@ export default function CoinDetailPage({
       if (s) addedIndicatorSeries.push(s);
       return s;
     };
+    const nextTrackers = [];
+    const registerAxisHover = (series, valueMap, { defaultColor, title = '' }) => {
+      if (!series || !(valueMap instanceof Map) || !valueMap.size) return;
+      nextTrackers.push({
+        series,
+        valueMap,
+        defaultColor,
+        title,
+        hoverLine: null,
+        lastValueHidden: false,
+      });
+    };
+
+    registerAxisHover(
+      priceSeries,
+      new Map(candles.map((c) => [c.time, {
+        value: c.close,
+        color: c.close >= c.open ? colors.up : colors.down,
+      }])),
+      { defaultColor: colors.up, title: '' },
+    );
+    if (kijunSeriesRef.current && kijunPoints.length) {
+      registerAxisHover(
+        kijunSeriesRef.current,
+        new Map(kijunPoints.map((p) => [p.time, { value: p.value }])),
+        { defaultColor: colors.kijun, title: `KJ ${kijunPeriod}` },
+      );
+    }
+    registerAxisHover(
+      volumeSeries,
+      new Map(candles.map((c) => [c.time, {
+        value: c.volume,
+        color: c.close >= c.open ? colors.up : colors.down,
+      }])),
+      { defaultColor: colors.up, title: 'Vol' },
+    );
 
     const mainPane = chart.panes()[0];
     if (mainPane) mainPane.setStretchFactor(1);
@@ -1918,6 +1739,11 @@ export default function CoinDetailPage({
           title: `RSI ${ind.period}`,
         }));
         s.setData(data);
+        registerAxisHover(
+          s,
+          new Map(data.map((p) => [p.time, { value: p.value }])),
+          { defaultColor: ind.color, title: `RSI ${ind.period}` },
+        );
         s.createPriceLine({ price: 70, color: 'rgba(242, 139, 130, 0.55)', lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: false });
         s.createPriceLine({ price: 30, color: 'rgba(109, 213, 140, 0.55)', lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: false });
       } else if (ind.kind === 'macd' && data.macd?.length) {
@@ -1940,6 +1766,11 @@ export default function CoinDetailPage({
           title: 'MACD',
         }));
         macdS.setData(data.macd);
+        registerAxisHover(
+          macdS,
+          new Map(data.macd.map((p) => [p.time, { value: p.value }])),
+          { defaultColor: '#3b82f6', title: 'MACD' },
+        );
         const sigS = registerSeries(pane.addSeries(LineSeries, {
           color: '#f59e0b',
           lineWidth: 1.5,
@@ -1948,6 +1779,11 @@ export default function CoinDetailPage({
           title: 'Signal',
         }));
         sigS.setData(data.signal);
+        registerAxisHover(
+          sigS,
+          new Map(data.signal.map((p) => [p.time, { value: p.value }])),
+          { defaultColor: '#f59e0b', title: 'Signal' },
+        );
       } else if (ind.kind === 'atr' && data.length) {
         const pane = chart.addPane();
         pane.setStretchFactor(0.26);
@@ -1960,6 +1796,11 @@ export default function CoinDetailPage({
           title: `ATR ${ind.period}`,
         }));
         s.setData(data);
+        registerAxisHover(
+          s,
+          new Map(data.map((p) => [p.time, { value: p.value }])),
+          { defaultColor: ind.color, title: `ATR ${ind.period}` },
+        );
       } else if (ind.kind === 'stochRsi' && data.k?.length) {
         const pane = chart.addPane();
         pane.setStretchFactor(0.28);
@@ -1971,6 +1812,11 @@ export default function CoinDetailPage({
           title: '%K',
         }));
         kS.setData(data.k);
+        registerAxisHover(
+          kS,
+          new Map(data.k.map((p) => [p.time, { value: p.value }])),
+          { defaultColor: '#3b82f6', title: '%K' },
+        );
         const dS = registerSeries(pane.addSeries(LineSeries, {
           color: '#f59e0b',
           lineWidth: 1.5,
@@ -1979,6 +1825,11 @@ export default function CoinDetailPage({
           title: '%D',
         }));
         dS.setData(data.d);
+        registerAxisHover(
+          dS,
+          new Map(data.d.map((p) => [p.time, { value: p.value }])),
+          { defaultColor: '#f59e0b', title: '%D' },
+        );
         kS.createPriceLine({ price: 80, color: 'rgba(242, 139, 130, 0.55)', lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: false });
         kS.createPriceLine({ price: 20, color: 'rgba(109, 213, 140, 0.55)', lineWidth: 1, lineStyle: LineStyle.Dashed, axisLabelVisible: false });
       } else if (ind.kind === 'vsBtc' && data?.spreadSeries?.length) {
@@ -2006,6 +1857,14 @@ export default function CoinDetailPage({
           title: rsTitle,
         }));
         rsSeries.setData(data.spreadSeries);
+        registerAxisHover(
+          rsSeries,
+          new Map(data.spreadSeries.map((p) => [p.time, {
+            value: p.value,
+            color: p.value >= 0 ? colors.up : colors.down,
+          }])),
+          { defaultColor: colors.up, title: rsTitle },
+        );
         rsSeries.createPriceLine({
           price: 0,
           color: theme === 'dark' ? 'rgba(154, 160, 166, 0.45)' : 'rgba(107, 114, 128, 0.4)',
@@ -2032,6 +1891,14 @@ export default function CoinDetailPage({
           value: p.value,
           color: p.value >= 0 ? colors.up : colors.down,
         })));
+        registerAxisHover(
+          deltaSeries,
+          new Map(data.map((p) => [p.time, {
+            value: p.value,
+            color: p.value >= 0 ? colors.up : colors.down,
+          }])),
+          { defaultColor: colors.up, title: 'Delta' },
+        );
       } else if (ind.kind === 'cvd' && Array.isArray(data) && data.length) {
         const pane = chart.addPane();
         pane.setStretchFactor(0.28);
@@ -2049,6 +1916,11 @@ export default function CoinDetailPage({
           title: 'CVD',
         }));
         cvdSeries.setData(data);
+        registerAxisHover(
+          cvdSeries,
+          new Map(data.map((p) => [p.time, { value: p.value }])),
+          { defaultColor: ind.color, title: 'CVD' },
+        );
       } else if (ind.kind === 'spotPerpCvd' && data?.spot?.length) {
         const pane = chart.addPane();
         pane.setStretchFactor(0.32);
@@ -2066,6 +1938,11 @@ export default function CoinDetailPage({
           title: 'Spot CVD',
         }));
         spotS.setData(data.spot);
+        registerAxisHover(
+          spotS,
+          new Map(data.spot.map((p) => [p.time, { value: p.value }])),
+          { defaultColor: '#22c55e', title: 'Spot CVD' },
+        );
         const perpS = registerSeries(pane.addSeries(LineSeries, {
           color: '#f59e0b',
           lineWidth: 1.5,
@@ -2075,6 +1952,11 @@ export default function CoinDetailPage({
           title: 'Perp CVD',
         }));
         perpS.setData(data.perp);
+        registerAxisHover(
+          perpS,
+          new Map(data.perp.map((p) => [p.time, { value: p.value }])),
+          { defaultColor: '#f59e0b', title: 'Perp CVD' },
+        );
         spotS.createPriceLine({
           price: 0,
           color: theme === 'dark' ? 'rgba(154, 160, 166, 0.35)' : 'rgba(107, 114, 128, 0.35)',
@@ -2101,6 +1983,11 @@ export default function CoinDetailPage({
           title: 'OI',
         }));
         oiSeries.setData(data.map((p) => ({ time: p.time, value: p.oiUsd })));
+        registerAxisHover(
+          oiSeries,
+          new Map(data.map((p) => [p.time, { value: p.oiUsd }])),
+          { defaultColor: ind.color, title: 'OI' },
+        );
       } else if (ind.kind === 'fundingRate' && Array.isArray(data) && data.length) {
         const pane = chart.addPane();
         pane.setStretchFactor(0.24);
@@ -2120,10 +2007,19 @@ export default function CoinDetailPage({
           value: p.rate * 100,
           color: p.rate >= 0 ? colors.up : colors.down,
         })));
+        registerAxisHover(
+          fundingSeries,
+          new Map(data.map((p) => [p.time, {
+            value: p.rate * 100,
+            color: p.rate >= 0 ? colors.up : colors.down,
+          }])),
+          { defaultColor: colors.up, title: 'Funding' },
+        );
       }
     }
 
     indicatorSeriesRef.current = addedIndicatorSeries;
+    hoverAxisTrackersRef.current = nextTrackers;
     if (chartHostRef.current) {
       const targetHeight = isChartFullscreenRef.current
         ? Math.max(320, chartHostRef.current.clientHeight || chartHeight)
@@ -2573,18 +2469,6 @@ export default function CoinDetailPage({
                 <RefreshCw size={16} />
               </button>
             )}
-            {chartType !== 'tradingview' && (
-              <button
-                type="button"
-                className={`icon-button chart-data-window-toggle ${showDataWindow ? 'is-active' : ''}`}
-                title={showDataWindow ? 'Hide Data Window' : 'Show Data Window'}
-                aria-label={showDataWindow ? 'Hide Data Window' : 'Show Data Window'}
-                aria-pressed={showDataWindow}
-                onClick={handleToggleDataWindow}
-              >
-                <PanelRight size={16} />
-              </button>
-            )}
             <button
               type="button"
               className={`icon-button chart-fullscreen-button ${isChartFullscreen ? 'is-active' : ''}`}
@@ -2722,93 +2606,43 @@ export default function CoinDetailPage({
         )}
 
         <div
-          className={`coin-chart-body ${showDataWindow ? 'has-data-window' : ''}`}
+          className="coin-chart-stage"
           hidden={chartType === 'tradingview'}
+          style={isChartFullscreen ? undefined : { height: `${chartHeight}px`, minHeight: `${chartHeight}px` }}
         >
           <div
-            className="coin-chart-stage"
-            style={isChartFullscreen ? undefined : { height: `${chartHeight}px`, minHeight: `${chartHeight}px` }}
-          >
-            <div
-              ref={chartHostRef}
-              className="chart-lwc-host"
-              style={isChartFullscreen ? undefined : { height: `${chartHeight}px` }}
+            ref={chartHostRef}
+            className="chart-lwc-host"
+            style={isChartFullscreen ? undefined : { height: `${chartHeight}px` }}
+          />
+          {showEvents && !isLoading && !error && candles.length > 0 && visibleEvents.length > 0 && (
+            <CoinEventsOverlay
+              chartRef={chartRef}
+              priceSeriesRef={priceSeriesRef}
+              hostRef={chartHostRef}
+              candles={candles}
+              events={visibleEvents}
+              chartRevision={chartRevision}
+              theme={theme}
+              selectedEventId={selectedEventId}
+              hoveredEventId={hoveredEventId}
+              onSelectEvent={handleSelectEventFromChart}
+              onHoverEvent={setHoveredEventId}
             />
-            {showEvents && !isLoading && !error && candles.length > 0 && visibleEvents.length > 0 && (
-              <CoinEventsOverlay
-                chartRef={chartRef}
-                priceSeriesRef={priceSeriesRef}
-                hostRef={chartHostRef}
-                candles={candles}
-                events={visibleEvents}
-                chartRevision={chartRevision}
-                theme={theme}
-                selectedEventId={selectedEventId}
-                hoveredEventId={hoveredEventId}
-                onSelectEvent={handleSelectEventFromChart}
-                onHoverEvent={setHoveredEventId}
-              />
-            )}
-            {(isLoading || error) && (
-              <div className="coin-chart-overlay">
-                {isLoading ? (
-                  <><LoaderCircle className="is-spinning" size={20} /> Loading {timeframeConfig.label} candles…</>
-                ) : (
-                  <>
-                    <span>{error}</span>
-                    <button type="button" className="button button-secondary" onClick={() => loadCandles(timeframe)}>
-                      Retry
-                    </button>
-                  </>
-                )}
-              </div>
-            )}
-          </div>
-
-          {showDataWindow && (
-            <aside className="chart-data-window" aria-label="Chart data window">
-              <div className="chart-data-window-header">
-                <div className="chart-data-window-title-row">
-                  <span className="chart-data-window-title">Data Window</span>
-                  <span className={`chart-data-window-badge ${hoveredCandle ? 'is-live' : ''}`}>
-                    {hoveredCandle ? 'Cursor' : 'Latest'}
-                  </span>
-                </div>
-                <div className="chart-data-window-time">
-                  {activeCandle ? formatCandleTime(activeCandle.time, timeframeConfig.isDaily) : '—'}
-                </div>
-              </div>
-
-              {dataWindowSections.length > 0 ? (
-                dataWindowSections.map((section) => (
-                  <div key={section.id} className="chart-data-window-section">
-                    <div className="chart-data-window-section-title">{section.title}</div>
-                    <div className="chart-data-window-rows">
-                      {section.rows.map((row) => (
-                        <div key={row.id} className="chart-data-window-row">
-                          <span className="chart-data-window-label">
-                            {row.color && (
-                              <span
-                                className="chart-data-window-dot"
-                                style={{ backgroundColor: row.color }}
-                              />
-                            )}
-                            {row.label}
-                          </span>
-                          <span
-                            className={`chart-data-window-value${row.tone === 'pos' ? ' is-pos' : ''}${row.tone === 'neg' ? ' is-neg' : ''}`}
-                          >
-                            {row.value}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                ))
+          )}
+          {(isLoading || error) && (
+            <div className="coin-chart-overlay">
+              {isLoading ? (
+                <><LoaderCircle className="is-spinning" size={20} /> Loading {timeframeConfig.label} candles…</>
               ) : (
-                <div className="chart-data-window-empty">Hover chart to inspect values.</div>
+                <>
+                  <span>{error}</span>
+                  <button type="button" className="button button-secondary" onClick={() => loadCandles(timeframe)}>
+                    Retry
+                  </button>
+                </>
               )}
-            </aside>
+            </div>
           )}
         </div>
 
