@@ -2,6 +2,7 @@ import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 import holdersHandler from './api/holders.js';
 import eventsHandler from './api/events.js';
+import derivativesHandler from './api/derivatives.js';
 
 function attachExpressHelpers(req, res) {
   const parsed = new URL(req.url || '/', 'http://localhost');
@@ -47,6 +48,12 @@ function localApiPlugin() {
         syncEnv();
         attachExpressHelpers(req, res);
         await eventsHandler(req, res);
+      });
+
+      server.middlewares.use('/api/derivatives', async (req, res) => {
+        syncEnv();
+        attachExpressHelpers(req, res);
+        await derivativesHandler(req, res);
       });
     },
   };

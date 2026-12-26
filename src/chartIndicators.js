@@ -3,11 +3,19 @@ export const INDICATOR_STORAGE_KEY = 'coinwatch-chart-indicators-v1';
 export const DEFAULT_INDICATORS = [
   { id: 'kijun26', kind: 'kijun', label: 'Kijun', enabled: true, period: 26, color: '#d92d20', group: 'overlay' },
   { id: 'ichimoku', kind: 'ichimoku', label: 'Ichimoku Cloud', enabled: false, tenkan: 9, kijun: 26, senkouB: 52, group: 'overlay' },
+  { id: 'orderbookLiquidity', kind: 'orderbookLiquidity', label: 'Bid/Ask Liquidity', enabled: false, color: '#22c55e', group: 'overlay' },
+  { id: 'liqHeatmap', kind: 'liqHeatmap', label: 'Est. Liq Heatmap', enabled: false, color: '#eab308', group: 'overlay' },
+  { id: 'footprint', kind: 'footprint', label: 'Footprint', enabled: false, rows: 10, color: '#38bdf8', group: 'overlay' },
   { id: 'rsi', kind: 'rsi', label: 'RSI', enabled: false, period: 14, color: '#a855f7', group: 'oscillator' },
   { id: 'macd', kind: 'macd', label: 'MACD', enabled: false, fast: 12, slow: 26, signal: 9, group: 'oscillator' },
   { id: 'atr', kind: 'atr', label: 'ATR', enabled: false, period: 14, color: '#f97316', group: 'oscillator' },
   { id: 'stochRsi', kind: 'stochRsi', label: 'Stoch RSI', enabled: false, rsiPeriod: 14, stochPeriod: 14, kSmooth: 3, dSmooth: 3, group: 'oscillator' },
   { id: 'vsBtc', kind: 'vsBtc', label: 'VS BTC (D)', enabled: false, period: 14, color: '#8ab4f8', group: 'oscillator' },
+  { id: 'volumeDelta', kind: 'volumeDelta', label: 'Volume Delta', enabled: false, color: '#22c55e', group: 'oscillator' },
+  { id: 'cvd', kind: 'cvd', label: 'CVD', enabled: false, color: '#10b981', group: 'oscillator' },
+  { id: 'spotPerpCvd', kind: 'spotPerpCvd', label: 'Spot vs Perp CVD', enabled: false, color: '#f59e0b', group: 'oscillator' },
+  { id: 'openInterest', kind: 'openInterest', label: 'Open Interest (OI)', enabled: false, color: '#38bdf8', group: 'oscillator' },
+  { id: 'fundingRate', kind: 'fundingRate', label: 'Funding Rate', enabled: false, color: '#a855f7', group: 'oscillator' },
 ];
 
 function clampInt(value, fallback, min = 2, max = 500) {
@@ -48,6 +56,7 @@ export function loadIndicatorPrefs() {
       if ('stochPeriod' in def) merged.stochPeriod = clampInt(override.stochPeriod, def.stochPeriod);
       if ('kSmooth' in def) merged.kSmooth = clampInt(override.kSmooth, def.kSmooth, 1, 50);
       if ('dSmooth' in def) merged.dSmooth = clampInt(override.dSmooth, def.dSmooth, 1, 50);
+      if ('rows' in def) merged.rows = clampInt(override.rows, def.rows, 6, 20);
       return merged;
     });
   } catch {
@@ -276,6 +285,34 @@ function estimateCandleStepSeconds(candles) {
   return diffs[Math.floor(diffs.length / 2)];
 }
 
+export function buildFutureTimestamps(candles, count = 26) {
+  const n = Math.floor(Number(count));
+  if (!Array.isArray(candles) || !candles.length || !Number.isFinite(n) || n <= 0) {
+    return [];
+  }
+  const lastTime = Number(candles[candles.length - 1].time);
+  if (!Number.isFinite(lastTime)) return [];
+  const stepSec = estimateCandleStepSeconds(candles);
+  const out = [];
+
+  if (stepSec >= 25 * 86400) {
+    const base = new Date(lastTime * 1000);
+    let prev = lastTime;
+    for (let k = 1; k <= n; k += 1) {
+      let next = Math.floor(Date.UTC(base.getUTCFullYear(), base.getUTCMonth() + k, 1) / 1000);
+      if (next <= prev) next = prev + stepSec;
+      out.push(next);
+      prev = next;
+    }
+    return out;
+  }
+
+  for (let k = 1; k <= n; k += 1) {
+    out.push(lastTime + k * stepSec);
+  }
+  return out;
+}
+
 export function computeIchimoku(candles, tenkanPeriod = 9, kijunPeriod = 26, senkouBPeriod = 52) {
   if (!Array.isArray(candles) || !candles.length) {
     return { tenkan: [], kijun: [], senkouA: [], senkouB: [], chikou: [], cloud: [] };
@@ -284,7 +321,6 @@ export function computeIchimoku(candles, tenkanPeriod = 9, kijunPeriod = 26, sen
   const kArr = computeMidlineSeries(candles, kijunPeriod);
   const sbArr = computeMidlineSeries(candles, senkouBPeriod);
   const displacement = clampInt(kijunPeriod, 26, 1, 200);
-  const stepSec = estimateCandleStepSeconds(candles);
 
   const tenkan = [];
   const kijun = [];
@@ -317,9 +353,9 @@ export function computeIchimoku(candles, tenkanPeriod = 9, kijunPeriod = 26, sen
   }
 
   // Project Senkou spans & Kumo Cloud `displacement` bars into the future
-  const lastTime = candles[candles.length - 1].time;
-  for (let k = 1; k <= displacement; k += 1) {
-    const futureTime = lastTime + k * stepSec;
+  const futureTimes = buildFutureTimestamps(candles, displacement);
+  for (let k = 1; k <= futureTimes.length; k += 1) {
+    const futureTime = futureTimes[k - 1];
     const srcIdx = candles.length - displacement + k - 1;
     if (srcIdx < 0 || srcIdx >= candles.length) continue;
     const valA = (Number.isFinite(tArr[srcIdx]) && Number.isFinite(kArr[srcIdx]))
@@ -463,5 +499,451 @@ export function computeStochRSI(candles, rsiPeriod = 14, stochPeriod = 14, kSmoo
   }
 
   return { k, d };
+}
+
+export function computeVolumeDelta(candles) {
+  if (!Array.isArray(candles) || !candles.length) return [];
+  const points = [];
+  for (let i = 0; i < candles.length; i += 1) {
+    const c = candles[i];
+    if (!c || !Number.isFinite(c.time) || !Number.isFinite(c.volume) || !Number.isFinite(c.takerBuyQuote)) {
+      continue;
+    }
+    const buy = Math.max(0, c.takerBuyQuote);
+    const sell = Math.max(0, c.volume - buy);
+    const delta = 2 * buy - c.volume;
+    points.push({
+      time: c.time,
+      value: delta,
+      buy,
+      sell,
+    });
+  }
+  return points;
+}
+
+export function computeCVD(candles) {
+  const deltas = computeVolumeDelta(candles);
+  if (!deltas.length) return [];
+  let running = 0;
+  return deltas.map((pt) => {
+    running += pt.value;
+    return {
+      time: pt.time,
+      value: running,
+    };
+  });
+}
+
+export function computeSpotVsPerpCVD(spotCandles, perpCandles, maxBars = 300) {
+  const spotDeltas = computeVolumeDelta(spotCandles);
+  const perpDeltas = computeVolumeDelta(perpCandles);
+  if (!spotDeltas.length || !perpDeltas.length) {
+    return { spot: [], perp: [], spotDeltaTotal: 0, perpDeltaTotal: 0 };
+  }
+
+  const perpByTime = new Map(perpDeltas.map((pt) => [pt.time, pt.value]));
+  const aligned = [];
+  for (const pt of spotDeltas) {
+    if (!perpByTime.has(pt.time)) continue;
+    aligned.push({
+      time: pt.time,
+      spotDelta: pt.value,
+      perpDelta: perpByTime.get(pt.time),
+    });
+  }
+
+  const limit = Math.max(2, Math.floor(Number(maxBars) || 300));
+  const slice = aligned.length > limit ? aligned.slice(-limit) : aligned;
+  if (!slice.length) {
+    return { spot: [], perp: [], spotDeltaTotal: 0, perpDeltaTotal: 0 };
+  }
+
+  let spotCum = 0;
+  let perpCum = 0;
+  const spot = [];
+  const perp = [];
+  for (let i = 0; i < slice.length; i += 1) {
+    if (i > 0) {
+      spotCum += slice[i].spotDelta;
+      perpCum += slice[i].perpDelta;
+    }
+    spot.push({ time: slice[i].time, value: spotCum });
+    perp.push({ time: slice[i].time, value: perpCum });
+  }
+
+  return {
+    spot,
+    perp,
+    spotDeltaTotal: spotCum,
+    perpDeltaTotal: perpCum,
+  };
+}
+
+export function computeEstimatedLiquidationHeatmap(candles, oiSeries = []) {
+  if (!Array.isArray(candles) || candles.length < 10) return [];
+  const slice = candles.slice(-90);
+  const lastClose = Number(slice[slice.length - 1]?.close);
+  if (!Number.isFinite(lastClose) || lastClose <= 0) return [];
+
+  let minPrice = Infinity;
+  let maxPrice = -Infinity;
+  let totalVol = 0;
+  for (const c of slice) {
+    if (Number.isFinite(c.low) && c.low < minPrice) minPrice = c.low;
+    if (Number.isFinite(c.high) && c.high > maxPrice) maxPrice = c.high;
+    if (Number.isFinite(c.volume) && c.volume > 0) totalVol += c.volume;
+  }
+
+  const priceLowBound = Math.min(minPrice * 0.90, lastClose * 0.84);
+  const priceHighBound = Math.max(maxPrice * 1.10, lastClose * 1.16);
+  const priceRange = priceHighBound - priceLowBound;
+  if (!Number.isFinite(priceRange) || priceRange <= 0) return [];
+
+  const bucketCount = 48;
+  const step = priceRange / bucketCount;
+  const buckets = Array.from({ length: bucketCount }, (_, idx) => {
+    const low = priceLowBound + idx * step;
+    return {
+      priceLow: low,
+      priceHigh: low + step,
+      midPrice: low + step / 2,
+      rawWeight: 0,
+      longWeight: 0,
+      shortWeight: 0,
+      earliestTime: Infinity,
+    };
+  });
+
+  const latestOi = Array.isArray(oiSeries) && oiSeries.length
+    ? Number(oiSeries[oiSeries.length - 1]?.oiUsd)
+    : NaN;
+  const oiScale = Number.isFinite(latestOi) && latestOi > 0 ? latestOi : Math.max(1, totalVol * 0.25);
+  const leverages = [
+    { mult: 10, dist: 0.095, weight: 0.40 },
+    { mult: 25, dist: 0.038, weight: 0.35 },
+    { mult: 50, dist: 0.019, weight: 0.25 },
+  ];
+
+  let totalWeight = 0;
+  for (let i = 0; i < slice.length; i += 1) {
+    const c = slice[i];
+    if (!Number.isFinite(c.close) || c.close <= 0) continue;
+    const recencyWeight = 0.4 + 0.6 * (i / Math.max(1, slice.length - 1));
+    const volWeight = (Number.isFinite(c.volume) && c.volume > 0 ? c.volume : 1) * recencyWeight;
+    const anchor = (c.high + c.low + c.close) / 3;
+
+    for (const lev of leverages) {
+      const w = volWeight * lev.weight;
+      // Short liquidation above anchor
+      const shortLiq = anchor * (1 + lev.dist);
+      if (shortLiq > lastClose * 1.003 && shortLiq >= priceLowBound && shortLiq <= priceHighBound) {
+        const idx = Math.min(bucketCount - 1, Math.floor((shortLiq - priceLowBound) / step));
+        buckets[idx].rawWeight += w;
+        buckets[idx].shortWeight += w;
+        buckets[idx].earliestTime = Math.min(buckets[idx].earliestTime, c.time);
+        totalWeight += w;
+      }
+      // Long liquidation below anchor
+      const longLiq = anchor * (1 - lev.dist);
+      if (longLiq < lastClose * 0.997 && longLiq >= priceLowBound && longLiq <= priceHighBound) {
+        const idx = Math.min(bucketCount - 1, Math.floor((longLiq - priceLowBound) / step));
+        buckets[idx].rawWeight += w;
+        buckets[idx].longWeight += w;
+        buckets[idx].earliestTime = Math.min(buckets[idx].earliestTime, c.time);
+        totalWeight += w;
+      }
+    }
+  }
+
+  let maxBucketWeight = 0;
+  for (const b of buckets) {
+    if (b.rawWeight > maxBucketWeight) maxBucketWeight = b.rawWeight;
+  }
+  if (maxBucketWeight <= 0) return [];
+
+  const fallbackStartTime = slice[0].time;
+  return buckets
+    .map((b) => {
+      const intensity = b.rawWeight / maxBucketWeight;
+      return {
+        priceLow: b.priceLow,
+        priceHigh: b.priceHigh,
+        midPrice: b.midPrice,
+        intensity,
+        side: b.shortWeight >= b.longWeight ? 'short_liq' : 'long_liq',
+        estimatedUsd: totalWeight > 0 ? (b.rawWeight / totalWeight) * oiScale : 0,
+        startTime: Number.isFinite(b.earliestTime) ? b.earliestTime : fallbackStartTime,
+      };
+    })
+    .filter((b) => b.intensity >= 0.15);
+}
+
+export function buildOrderFlowSummarySnapshot({
+  candles = [],
+  perpCandles = [],
+  derivativesData = null,
+  timeframe = '4h',
+} = {}) {
+  const spotDeltas = computeVolumeDelta(candles);
+  const perpList = Array.isArray(perpCandles) && perpCandles.length
+    ? perpCandles
+    : (Array.isArray(derivativesData?.perpCandles) ? derivativesData.perpCandles : []);
+  const perpDeltas = computeVolumeDelta(perpList);
+  const recentWindow = timeframe === '1d' ? 7 : 18;
+
+  const spotRecent = spotDeltas.slice(-recentWindow);
+  const perpRecent = perpDeltas.slice(-recentWindow);
+  const spotDeltaRecentUsd = spotRecent.length
+    ? spotRecent.reduce((sum, pt) => sum + pt.value, 0)
+    : null;
+  const perpDeltaRecentUsd = perpRecent.length
+    ? perpRecent.reduce((sum, pt) => sum + pt.value, 0)
+    : null;
+
+  let cvdSignal = '';
+  if (Number.isFinite(spotDeltaRecentUsd) && Number.isFinite(perpDeltaRecentUsd)) {
+    if (spotDeltaRecentUsd > 0 && perpDeltaRecentUsd <= 0) {
+      cvdSignal = 'Spot buying / absorbing while Perps sell (bullish absorption)';
+    } else if (spotDeltaRecentUsd <= 0 && perpDeltaRecentUsd > 0) {
+      cvdSignal = 'Perps chasing longs while Spot sells (bearish divergence risk)';
+    } else if (spotDeltaRecentUsd > 0 && perpDeltaRecentUsd > 0) {
+      cvdSignal = 'Spot and Perps both net buying (aligned demand)';
+    } else {
+      cvdSignal = 'Spot and Perps both net selling (aligned distribution)';
+    }
+  } else if (Number.isFinite(spotDeltaRecentUsd)) {
+    cvdSignal = spotDeltaRecentUsd >= 0 ? 'Spot net buying' : 'Spot net selling';
+  }
+
+  const oiSeries = Array.isArray(derivativesData?.openInterest) ? derivativesData.openInterest : [];
+  const oiLatest = oiSeries.length ? Number(oiSeries[oiSeries.length - 1]?.oiUsd) : NaN;
+  const oiLatestUsd = Number.isFinite(oiLatest) ? oiLatest : null;
+  let oiChange7dPct = null;
+  if (oiSeries.length >= 2 && Number.isFinite(oiLatestUsd)) {
+    const targetSec = oiSeries[oiSeries.length - 1].time - 7 * 86400;
+    let refPoint = oiSeries[0];
+    for (const pt of oiSeries) {
+      if (pt.time <= targetSec) refPoint = pt;
+      else break;
+    }
+    if (refPoint && Number.isFinite(refPoint.oiUsd) && refPoint.oiUsd > 0) {
+      oiChange7dPct = ((oiLatestUsd - refPoint.oiUsd) / refPoint.oiUsd) * 100;
+    }
+  }
+
+  const fundingSeries = Array.isArray(derivativesData?.fundingRates) ? derivativesData.fundingRates : [];
+  const fundingLatest = fundingSeries.length ? Number(fundingSeries[fundingSeries.length - 1]?.rate) * 100 : NaN;
+  const fundingLatestPct = Number.isFinite(fundingLatest) ? fundingLatest : null;
+  const fundingRecent = fundingSeries.slice(-21);
+  const fundingAvgPct = fundingRecent.length
+    ? fundingRecent.reduce((sum, pt) => sum + Number(pt.rate || 0) * 100, 0) / fundingRecent.length
+    : null;
+
+  const ob = derivativesData?.orderbook || null;
+  const bidRatio5Pct = Number.isFinite(ob?.bidRatio5Pct) ? ob.bidRatio5Pct * 100 : null;
+  const topBidWall = ob?.topBidWall || null;
+  const topAskWall = ob?.topAskWall || null;
+
+  const liqBands = computeEstimatedLiquidationHeatmap(candles, oiSeries);
+  const shortLiqs = liqBands.filter((b) => b.side === 'short_liq').sort((a, b) => b.intensity - a.intensity);
+  const longLiqs = liqBands.filter((b) => b.side === 'long_liq').sort((a, b) => b.intensity - a.intensity);
+  const nearestShortLiqPrice = shortLiqs[0]?.midPrice ?? null;
+  const nearestLongLiqPrice = longLiqs[0]?.midPrice ?? null;
+
+  const hasAny = (
+    spotDeltaRecentUsd !== null
+    || perpDeltaRecentUsd !== null
+    || oiLatestUsd !== null
+    || fundingLatestPct !== null
+    || bidRatio5Pct !== null
+    || nearestShortLiqPrice !== null
+    || nearestLongLiqPrice !== null
+  );
+  if (!hasAny) return null;
+
+  return {
+    windowBars: recentWindow,
+    timeframe,
+    spotDeltaRecentUsd,
+    perpDeltaRecentUsd,
+    cvdSignal,
+    oiLatestUsd,
+    oiChange7dPct,
+    fundingLatestPct,
+    fundingAvgPct,
+    bidRatio5Pct,
+    topBidWall,
+    topAskWall,
+    nearestShortLiqPrice,
+    nearestLongLiqPrice,
+  };
+}
+
+/**
+ * Builds grouped Bid×Ask Footprint profiles for parent candles from finer sub-candles
+ * (e.g. 15m -> 1D, 5m -> 4H, 1m -> 1H). Each parent candle is grouped into `rows`
+ * price buckets (6..20, default 10) while preserving exact total Buy, Sell, and Delta.
+ */
+export function computeFootprintProfiles(
+  parentCandles,
+  subCandles,
+  { rows = 10, parentStepSec = 14400 } = {},
+) {
+  if (!Array.isArray(parentCandles) || !parentCandles.length || !Array.isArray(subCandles) || !subCandles.length) {
+    return [];
+  }
+
+  const rowCount = clampInt(rows, 10, 6, 20);
+  const stepSec = Number.isFinite(Number(parentStepSec)) && Number(parentStepSec) > 0
+    ? Number(parentStepSec)
+    : 14400;
+
+  const firstSubTime = Number(subCandles[0].time);
+  if (!Number.isFinite(firstSubTime)) return [];
+
+  let subIdx = 0;
+  const profiles = [];
+
+  for (let i = 0; i < parentCandles.length; i += 1) {
+    const parent = parentCandles[i];
+    const startSec = Number(parent?.time);
+    if (!Number.isFinite(startSec)) continue;
+    const endSec = (i + 1 < parentCandles.length && Number.isFinite(Number(parentCandles[i + 1].time)))
+      ? Number(parentCandles[i + 1].time)
+      : startSec + stepSec;
+
+    if (endSec <= firstSubTime) continue;
+
+    while (subIdx < subCandles.length && Number(subCandles[subIdx].time) < startSec) {
+      subIdx += 1;
+    }
+
+    const bucketSubs = [];
+    let scan = subIdx;
+    while (scan < subCandles.length && Number(subCandles[scan].time) < endSec) {
+      bucketSubs.push(subCandles[scan]);
+      scan += 1;
+    }
+    subIdx = scan;
+
+    if (!bucketSubs.length) continue;
+
+    const pLow = Number(parent.low);
+    const pHigh = Number(parent.high);
+    if (!Number.isFinite(pLow) || !Number.isFinite(pHigh)) continue;
+
+    const span = pHigh - pLow;
+    const binStep = span > 0 ? span / rowCount : 0;
+
+    const bins = Array.from({ length: rowCount }, (_, r) => {
+      const priceLow = pLow + r * binStep;
+      const priceHigh = r === rowCount - 1 ? pHigh : priceLow + binStep;
+      return {
+        priceLow,
+        priceHigh,
+        buy: 0,
+        sell: 0,
+        total: 0,
+        isPoc: false,
+        buyImbalance: false,
+        sellImbalance: false,
+      };
+    });
+
+    let totalBuy = 0;
+    let totalSell = 0;
+    let hasBuySellSplit = false;
+
+    for (let s = 0; s < bucketSubs.length; s += 1) {
+      const sub = bucketSubs[s];
+      const vol = Number(sub.volume);
+      if (!Number.isFinite(vol) || vol <= 0) continue;
+
+      let buy;
+      let sell;
+      if (Number.isFinite(sub.takerBuyQuote)) {
+        hasBuySellSplit = true;
+        buy = Math.max(0, Math.min(vol, Number(sub.takerBuyQuote)));
+        sell = Math.max(0, vol - buy);
+      } else {
+        buy = vol / 2;
+        sell = vol / 2;
+      }
+
+      totalBuy += buy;
+      totalSell += sell;
+
+      if (binStep <= 0) {
+        const midIdx = Math.floor(rowCount / 2);
+        bins[midIdx].buy += buy;
+        bins[midIdx].sell += sell;
+        bins[midIdx].total += vol;
+        continue;
+      }
+
+      const sLow = Math.max(pLow, Math.min(pHigh, Number(sub.low)));
+      const sHigh = Math.max(sLow, Math.min(pHigh, Number(sub.high)));
+      const subSpan = sHigh - sLow;
+
+      if (subSpan <= 0) {
+        const idx = Math.min(rowCount - 1, Math.max(0, Math.floor((sLow - pLow) / binStep)));
+        bins[idx].buy += buy;
+        bins[idx].sell += sell;
+        bins[idx].total += vol;
+      } else {
+        const startBin = Math.min(rowCount - 1, Math.max(0, Math.floor((sLow - pLow) / binStep)));
+        const endBin = Math.min(rowCount - 1, Math.max(startBin, Math.floor((sHigh - pLow) / binStep)));
+        for (let r = startBin; r <= endBin; r += 1) {
+          const bLow = bins[r].priceLow;
+          const bHigh = bins[r].priceHigh;
+          const overlap = Math.max(0, Math.min(sHigh, bHigh) - Math.max(sLow, bLow));
+          if (overlap <= 0) continue;
+          const frac = overlap / subSpan;
+          bins[r].buy += buy * frac;
+          bins[r].sell += sell * frac;
+          bins[r].total += vol * frac;
+        }
+      }
+    }
+
+    let pocIndex = 0;
+    let maxRowTotal = 0;
+    for (let r = 0; r < bins.length; r += 1) {
+      if (bins[r].total > maxRowTotal) {
+        maxRowTotal = bins[r].total;
+        pocIndex = r;
+      }
+    }
+
+    if (maxRowTotal <= 0) continue;
+
+    bins[pocIndex].isPoc = true;
+    if (hasBuySellSplit) {
+      for (let r = 0; r < bins.length; r += 1) {
+        const row = bins[r];
+        if (row.buy >= maxRowTotal * 0.15 && (row.sell <= 0 || row.buy >= row.sell * 3)) {
+          row.buyImbalance = true;
+        }
+        if (row.sell >= maxRowTotal * 0.15 && (row.buy <= 0 || row.sell >= row.buy * 3)) {
+          row.sellImbalance = true;
+        }
+      }
+    }
+
+    profiles.push({
+      time: startSec,
+      low: pLow,
+      high: pHigh,
+      delta: totalBuy - totalSell,
+      totalBuy,
+      totalSell,
+      hasBuySellSplit,
+      pocIndex,
+      rows: bins,
+    });
+  }
+
+  return profiles;
 }
 

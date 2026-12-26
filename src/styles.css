@@ -1396,6 +1396,70 @@ tr:hover .row-action, .row-action:focus-visible { opacity: 1; }
   align-items: center;
   gap: 8px;
 }
+.coin-chart-toolbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.chart-fullscreen-coin {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding-right: 10px;
+  margin-right: 4px;
+  border-right: 1px solid var(--border-hairline);
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-ink);
+}
+.chart-fullscreen-coin span {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+.chart-fullscreen-button.is-active {
+  background-color: var(--bg-subtle-hover);
+  border-color: var(--accent-petrol);
+  color: var(--accent-petrol);
+}
+.coin-chart-panel.is-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  margin: 0;
+  padding: 14px 20px 14px;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: var(--bg-canvas);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.coin-chart-panel.is-fullscreen .coin-chart-toolbar {
+  flex: 0 0 auto;
+  padding-bottom: 10px;
+}
+.coin-chart-panel.is-fullscreen .chart-ohlc-strip {
+  flex: 0 0 auto;
+}
+.coin-chart-panel.is-fullscreen .coin-chart-stage,
+.coin-chart-panel.is-fullscreen .tv-widget-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto !important;
+}
+.coin-chart-panel.is-fullscreen .chart-lwc-host {
+  height: 100% !important;
+  min-height: 0 !important;
+}
+.coin-chart-panel.is-fullscreen .coin-chart-footer {
+  flex: 0 0 auto;
+  padding-top: 10px;
+}
 .chart-indicator-toggle {
   height: 40px;
   padding: 0 14px;
@@ -1493,6 +1557,38 @@ tr:hover .row-action, .row-action:focus-visible { opacity: 1; }
 }
 .ohlc-kijun strong {
   color: #d92d20;
+}
+.ohlc-flow-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.ohlc-coinglass-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-control);
+  background: var(--bg-subtle);
+  color: var(--accent-petrol);
+  font-size: 11px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+.ohlc-coinglass-link:hover {
+  background: var(--bg-subtle-hover);
+  border-color: var(--accent-petrol);
 }
 
 .coin-chart-stage {

@@ -114,7 +114,10 @@ async function fetchJson(url, options, fetchImplementation) {
   return response.json();
 }
 
-function toCandle(timeSec, open, high, low, close, volume) {
+function toCandle(timeSec, open, high, low, close, volume, takerBuyQuote = null) {
+  const parsedTaker = takerBuyQuote === null || takerBuyQuote === undefined || takerBuyQuote === ''
+    ? null
+    : Number(takerBuyQuote);
   const candle = {
     time: Math.floor(Number(timeSec)),
     open: Number(open),
@@ -122,6 +125,7 @@ function toCandle(timeSec, open, high, low, close, volume) {
     low: Number(low),
     close: Number(close),
     volume: Number.isFinite(Number(volume)) ? Number(volume) : 0,
+    takerBuyQuote: Number.isFinite(parsedTaker) ? parsedTaker : null,
   };
   if (
     !Number.isFinite(candle.time)
@@ -177,12 +181,16 @@ export function aggregateCandles(candles, mode) {
         low: candle.low,
         close: candle.close,
         volume: candle.volume,
+        takerBuyQuote: Number.isFinite(candle.takerBuyQuote) ? candle.takerBuyQuote : null,
       });
     } else {
       if (candle.high > existing.high) existing.high = candle.high;
       if (candle.low < existing.low) existing.low = candle.low;
       existing.close = candle.close;
       existing.volume += candle.volume;
+      if (Number.isFinite(candle.takerBuyQuote)) {
+        existing.takerBuyQuote = (existing.takerBuyQuote ?? 0) + candle.takerBuyQuote;
+      }
     }
   }
 
@@ -212,7 +220,7 @@ async function fetchBinanceCandles(market, config, fetchImplementation, beforeTi
 
     for (const row of rows) {
       if (!Array.isArray(row)) continue;
-      collected.push(toCandle(Number(row[0]) / 1000, row[1], row[2], row[3], row[4], row[7] ?? row[5]));
+      collected.push(toCandle(Number(row[0]) / 1000, row[1], row[2], row[3], row[4], row[7] ?? row[5], row[10]));
     }
 
     if (rows.length < 1000) {
@@ -430,4 +438,67 @@ export async function fetchCandlesPage(
 export async function fetchCandles(market, timeframeId = '1d', options = {}) {
   const page = await fetchCandlesPage(market, timeframeId, options);
   return page.candles;
+}
+
+export function getFootprintSubInterval(timeframeId) {
+  switch (String(timeframeId || '1d')) {
+    case '1d':
+      return { interval: '15m', parentStepSec: 86400, batches: 2 };
+    case '4h':
+      return { interval: '5m', parentStepSec: 14400, batches: 2 };
+    case '1h':
+      return { interval: '1m', parentStepSec: 3600, batches: 2 };
+    case '15m':
+      return { interval: '1m', parentStepSec: 900, batches: 1 };
+    case '5m':
+      return { interval: '1m', parentStepSec: 300, batches: 1 };
+    case '1w':
+      return { interval: '1h', parentStepSec: 604800, batches: 2 };
+    case '1M':
+      return { interval: '4h', parentStepSec: 2592000, batches: 2 };
+    default:
+      return { interval: '5m', parentStepSec: 14400, batches: 2 };
+  }
+}
+
+export async function fetchFootprintSubCandles(
+  market,
+  timeframeId = '1d',
+  { fetchImplementation = fetch } = {},
+) {
+  const { interval, batches } = getFootprintSubInterval(timeframeId);
+  const isFutures = market?.provider === 'binance-futures';
+  const api = isFutures ? BINANCE_FUTURES_API : BINANCE_SPOT_API;
+  const rawSym = market?.provider === 'binance-spot' || market?.provider === 'binance-futures'
+    ? String(market.instrument || '').trim().toUpperCase()
+    : `${String(market?.symbol || '').replace(/[-/](USD|USDT|USDC)$/i, '').replace(/^k(?=[A-Z]{2,})/i, '').toUpperCase()}USDT`;
+
+  if (!rawSym || rawSym === 'USDT') return [];
+
+  const collected = [];
+  let endTime;
+
+  for (let batch = 0; batch < batches; batch += 1) {
+    const params = new URLSearchParams({
+      symbol: rawSym,
+      interval,
+      limit: '1000',
+    });
+    if (endTime !== undefined) params.set('endTime', String(endTime));
+
+    const rows = await fetchJson(`${api}/klines?${params}`, undefined, fetchImplementation);
+    if (!Array.isArray(rows) || !rows.length) break;
+
+    for (const row of rows) {
+      if (!Array.isArray(row)) continue;
+      collected.push(toCandle(Number(row[0]) / 1000, row[1], row[2], row[3], row[4], row[7] ?? row[5], row[10]));
+    }
+
+    if (rows.length < 1000) break;
+    const earliestMs = Number(rows[0][0]);
+    if (!Number.isFinite(earliestMs)) break;
+    endTime = earliestMs - 1;
+  }
+
+  return dedupeAndSortCandles(collected);
 }

@@ -387,6 +387,7 @@ test('parseGeminiSummaryResponse parses positioning, longer What->So What bullet
       positioning: 'OpenGradient là hạ tầng AI phi tập trung cung cấp private AI inference và studio tạo video on-chain.',
       sections: {
         catalysts: [longCatalyst],
+        orderFlow: ['Spot CVD dương mạnh trong khi Perps âm cho thấy lực hấp thụ thật.'],
         tokenomics: ['Lưu hành 19%, FDV cao', 'Ý thừa thứ hai phải bị cắt'],
         wyckoff: ['Trên Kijun, ATR nén 0.85'],
       },
@@ -397,6 +398,7 @@ test('parseGeminiSummaryResponse parses positioning, longer What->So What bullet
   assert.match(parsedSections.positioning, /hạ tầng AI phi tập trung/);
   assert.equal(parsedSections.sections.catalysts[0], longCatalyst);
   assert.ok(parsedSections.sections.catalysts[0].length > 260);
+  assert.equal(parsedSections.sections.orderFlow.length, 1);
   assert.equal(parsedSections.sections.tokenomics, undefined);
   assert.equal(parsedSections.sections.wyckoff.length, 1);
   assert.equal(parsedSections.riskNote, 'Áp lực pha loãng dài hạn.');

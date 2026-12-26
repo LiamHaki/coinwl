@@ -737,6 +737,7 @@ export async function summarizeCoinTimelineWithAI({
   tokenomics = null,
   wyckoff = null,
   chart = null,
+  orderFlow = null,
   accessToken,
   fetchImplementation = fetch,
 }) {
@@ -771,6 +772,7 @@ export async function summarizeCoinTimelineWithAI({
       tokenomics,
       wyckoff,
       chart,
+      orderFlow,
     }),
   });
 

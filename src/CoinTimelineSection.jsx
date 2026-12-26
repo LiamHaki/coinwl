@@ -337,7 +337,7 @@ export default function CoinTimelineSection({
               <div className="timeline-empty-state timeline-summary-cta">
                 <p className="timeline-empty-headline">Phân tích tổng hợp (Summary)</p>
                 <p className="timeline-empty-note">
-                  Gemini tổng hợp dữ liệu hiện có của {coin.symbol} (Catalysts &amp; Cơ bản 30D · Phân tích kỹ thuật) bằng tiếng Việt và lưu lên hệ thống để mọi người cùng xem.
+                  Gemini tổng hợp dữ liệu hiện có của {coin.symbol} (Catalysts 30D · Dòng tiền &amp; Phái sinh · Phân tích kỹ thuật) bằng tiếng Việt và lưu lên hệ thống để mọi người cùng xem.
                 </p>
                 <button
                   type="button"
@@ -366,6 +366,7 @@ export default function CoinTimelineSection({
             const sections = s.sections || {};
             const sectionDefs = [
               { key: 'catalysts', title: 'Catalysts & Cơ bản (30D)', items: sections.catalysts || [] },
+              { key: 'orderFlow', title: 'Dòng tiền & Phái sinh', items: sections.orderFlow || [] },
               { key: 'wyckoff', title: 'Phân tích kỹ thuật', items: sections.wyckoff || [] },
             ].filter((sec) => Array.isArray(sec.items) && sec.items.length > 0);
             const fallbackBullets = !sectionDefs.length && Array.isArray(s.bullets) ? s.bullets : [];

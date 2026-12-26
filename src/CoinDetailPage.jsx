@@ -23,7 +23,9 @@ import {
   FileText,
   Globe,
   LoaderCircle,
+  Maximize2,
   MessageSquare,
+  Minimize2,
   RefreshCw,
   SlidersHorizontal,
   ThumbsDown,
@@ -31,25 +33,42 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { dedupeAndSortCandles, fetchCandlesPage, getTimeframeConfig, TIMEFRAME_OPTIONS } from './marketCandles';
+import {
+  dedupeAndSortCandles,
+  fetchCandlesPage,
+  fetchFootprintSubCandles,
+  getFootprintSubInterval,
+  getTimeframeConfig,
+  TIMEFRAME_OPTIONS,
+} from './marketCandles';
 import { fetchCoinMetadata } from './coinMetadata';
 import { isStablecoinMarket } from './kijun';
 import {
   DEFAULT_INDICATORS,
+  buildFutureTimestamps,
+  buildOrderFlowSummarySnapshot,
   computeATR,
   computeBollingerBands,
+  computeCVD,
   computeEMA,
+  computeEstimatedLiquidationHeatmap,
+  computeFootprintProfiles,
   computeIchimoku,
   computeMACD,
   computeRSI,
   computeSMA,
+  computeSpotVsPerpCVD,
   computeStochRSI,
   computeSupertrend,
   computeVWAP,
+  computeVolumeDelta,
   loadIndicatorPrefs,
   saveIndicatorPrefs,
 } from './chartIndicators';
 import { IchimokuCloudPrimitive } from './ichimokuCloudPrimitive';
+import { OrderbookLiquidityPrimitive } from './orderbookLiquidityPrimitive';
+import { LiquidationHeatmapPrimitive } from './liquidationHeatmapPrimitive';
+import { FootprintPrimitive } from './footprintPrimitive';
 import TradingViewWidget from './TradingViewWidget';
 import {
   deleteSupabaseCoinEvent,
@@ -167,6 +186,32 @@ function formatCandleTime(timeSec, isDaily) {
   });
 }
 
+const DERIVATIVES_CACHE_TTL_MS = 60 * 1000;
+const derivativesCache = new Map();
+const footprintCache = new Map();
+
+function formatSignedCompactUsd(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return '—';
+  const sign = n < 0 ? '-' : (n > 0 ? '+' : '');
+  const abs = Math.abs(n);
+  if (abs >= 1e9) return `${sign}$${(abs / 1e9).toFixed(2)}B`;
+  if (abs >= 1e6) return `${sign}$${(abs / 1e6).toFixed(2)}M`;
+  if (abs >= 1e3) return `${sign}$${(abs / 1e3).toFixed(1)}K`;
+  return `${sign}$${abs.toFixed(0)}`;
+}
+
+function formatCompactUsdAxis(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return '';
+  const sign = n < 0 ? '-' : '';
+  const abs = Math.abs(n);
+  if (abs >= 1e9) return `${sign}$${(abs / 1e9).toFixed(2)}B`;
+  if (abs >= 1e6) return `${sign}$${(abs / 1e6).toFixed(1)}M`;
+  if (abs >= 1e3) return `${sign}$${(abs / 1e3).toFixed(0)}K`;
+  return `${sign}$${abs.toFixed(0)}`;
+}
+
 export default function CoinDetailPage({
   coin,
   ticker,
@@ -224,6 +269,32 @@ export default function CoinDetailPage({
   const [showIndicatorsMenu, setShowIndicatorsMenu] = useState(false);
   const [indicatorSearch, setIndicatorSearch] = useState('');
   const [btcCandles, setBtcCandles] = useState([]);
+  const [derivativesData, setDerivativesData] = useState(null);
+  const [isLoadingDerivatives, setIsLoadingDerivatives] = useState(false);
+  const [footprintSubCandles, setFootprintSubCandles] = useState([]);
+  const [isLoadingFootprint, setIsLoadingFootprint] = useState(false);
+  const [isChartFullscreen, setIsChartFullscreen] = useState(false);
+  const isChartFullscreenRef = useRef(false);
+
+  useEffect(() => {
+    isChartFullscreenRef.current = isChartFullscreen;
+  }, [isChartFullscreen]);
+
+  useEffect(() => {
+    if (!isChartFullscreen) return undefined;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape' && !showIndicatorsMenu) {
+        setIsChartFullscreen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isChartFullscreen, showIndicatorsMenu]);
 
   useEffect(() => {
     if (!onNavigateCoin || (!prevCoin && !nextCoin)) return undefined;
@@ -729,6 +800,88 @@ export default function CoinDetailPage({
     [indicators, isBtcCoin],
   );
   const isVsBtcEnabled = !isBtcCoin && enabledIndicators.some((item) => item.kind === 'vsBtc');
+  const footprintIndicator = enabledIndicators.find((item) => item.kind === 'footprint') || null;
+  const isFootprintEnabled = Boolean(footprintIndicator);
+  const needsDerivatives = enabledIndicators.some((item) => (
+    item.kind === 'spotPerpCvd'
+    || item.kind === 'openInterest'
+    || item.kind === 'fundingRate'
+    || item.kind === 'orderbookLiquidity'
+    || item.kind === 'liqHeatmap'
+  ));
+
+  const fetchDerivativesCached = useCallback(async (rawSymbol, tf) => {
+    const cleanSymbol = String(rawSymbol || '').trim().toUpperCase();
+    if (!cleanSymbol) return null;
+    const key = `${cleanSymbol}:${tf}`;
+    const hit = derivativesCache.get(key);
+    if (hit && (Date.now() - hit.at) < DERIVATIVES_CACHE_TTL_MS) {
+      return hit.data;
+    }
+    const res = await fetch(
+      `/api/derivatives?symbol=${encodeURIComponent(cleanSymbol)}&timeframe=${encodeURIComponent(tf)}`,
+    );
+    const contentType = res.headers.get('content-type') || '';
+    if (!res.ok || !contentType.includes('application/json')) return null;
+    const data = await res.json();
+    derivativesCache.set(key, { at: Date.now(), data });
+    return data;
+  }, []);
+
+  useEffect(() => {
+    setDerivativesData(null);
+    setFootprintSubCandles([]);
+  }, [coin.symbol, timeframe]);
+
+  useEffect(() => {
+    if (!isFootprintEnabled) return undefined;
+    const key = `${coin.provider}:${coin.instrument || coin.symbol}:${timeframe}`;
+    const hit = footprintCache.get(key);
+    if (hit && (Date.now() - hit.at) < DERIVATIVES_CACHE_TTL_MS) {
+      setFootprintSubCandles(hit.data);
+      return undefined;
+    }
+
+    let cancelled = false;
+    setIsLoadingFootprint(true);
+    fetchFootprintSubCandles(coin, timeframe)
+      .then((rows) => {
+        if (cancelled) return;
+        footprintCache.set(key, { at: Date.now(), data: rows });
+        setFootprintSubCandles(rows);
+      })
+      .catch((err) => {
+        console.error('Unable to load footprint sub-candles:', err);
+        if (!cancelled) setFootprintSubCandles([]);
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingFootprint(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [coin, isFootprintEnabled, timeframe]);
+
+  useEffect(() => {
+    if (!needsDerivatives) return undefined;
+    let cancelled = false;
+    setIsLoadingDerivatives(true);
+    fetchDerivativesCached(coin.symbol, timeframe)
+      .then((data) => {
+        if (!cancelled) setDerivativesData(data || null);
+      })
+      .catch((err) => {
+        console.error('Unable to load derivatives data:', err);
+        if (!cancelled) setDerivativesData(null);
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingDerivatives(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [coin.symbol, fetchDerivativesCached, needsDerivatives, timeframe]);
 
   useEffect(() => {
     if (!isVsBtcEnabled) return undefined;
@@ -761,10 +914,41 @@ export default function CoinDetailPage({
       if (ind.kind === 'vwap') return { ind, data: computeVWAP(candles) };
       if (ind.kind === 'supertrend') return { ind, data: computeSupertrend(candles, ind.period, ind.multiplier) };
       if (ind.kind === 'ichimoku') return { ind, data: computeIchimoku(candles, ind.tenkan, ind.kijun, ind.senkouB) };
+      if (ind.kind === 'orderbookLiquidity') return { ind, data: derivativesData?.orderbook || null };
+      if (ind.kind === 'liqHeatmap') {
+        return {
+          ind,
+          data: computeEstimatedLiquidationHeatmap(candles, derivativesData?.openInterest || []),
+        };
+      }
+      if (ind.kind === 'footprint') {
+        const { parentStepSec } = getFootprintSubInterval(timeframe);
+        return {
+          ind,
+          data: footprintSubCandles.length
+            ? computeFootprintProfiles(candles, footprintSubCandles, {
+              rows: ind.rows || 10,
+              parentStepSec,
+            })
+            : [],
+        };
+      }
       if (ind.kind === 'rsi') return { ind, data: computeRSI(candles, ind.period) };
       if (ind.kind === 'macd') return { ind, data: computeMACD(candles, ind.fast, ind.slow, ind.signal) };
       if (ind.kind === 'atr') return { ind, data: computeATR(candles, ind.period) };
       if (ind.kind === 'stochRsi') return { ind, data: computeStochRSI(candles, ind.rsiPeriod, ind.stochPeriod, ind.kSmooth, ind.dSmooth) };
+      if (ind.kind === 'volumeDelta') return { ind, data: computeVolumeDelta(candles) };
+      if (ind.kind === 'cvd') return { ind, data: computeCVD(candles) };
+      if (ind.kind === 'spotPerpCvd') {
+        return {
+          ind,
+          data: derivativesData?.perpCandles?.length
+            ? computeSpotVsPerpCVD(candles, derivativesData.perpCandles, 300)
+            : null,
+        };
+      }
+      if (ind.kind === 'openInterest') return { ind, data: derivativesData?.openInterest || [] };
+      if (ind.kind === 'fundingRate') return { ind, data: derivativesData?.fundingRates || [] };
       if (ind.kind === 'vsBtc') {
         return {
           ind,
@@ -778,7 +962,7 @@ export default function CoinDetailPage({
       }
       return { ind, data: [] };
     });
-  }, [btcCandles, candles, enabledIndicators, isBtcCoin, timeframeConfig.isDaily]);
+  }, [btcCandles, candles, derivativesData, enabledIndicators, footprintSubCandles, isBtcCoin, timeframe, timeframeConfig.isDaily]);
 
   const indicatorReadoutMaps = useMemo(() => {
     return computedIndicators.map(({ ind, data }) => {
@@ -826,6 +1010,52 @@ export default function CoinDetailPage({
           color: ind.color,
           kind: 'vsBtc',
           map: new Map(data.points.map((p) => [p.time, p])),
+        };
+      }
+      if (ind.kind === 'volumeDelta' && Array.isArray(data) && data.length) {
+        return {
+          id: ind.id,
+          label: 'Delta',
+          color: ind.color,
+          kind: 'volumeDelta',
+          map: new Map(data.map((p) => [p.time, p.value])),
+        };
+      }
+      if (ind.kind === 'cvd' && Array.isArray(data) && data.length) {
+        return {
+          id: ind.id,
+          label: 'CVD',
+          color: ind.color,
+          kind: 'cvd',
+          map: new Map(data.map((p) => [p.time, p.value])),
+        };
+      }
+      if (ind.kind === 'spotPerpCvd' && data?.spot?.length) {
+        const perpMap = new Map(data.perp.map((p) => [p.time, p.value]));
+        return {
+          id: ind.id,
+          label: 'Spot/Perp CVD',
+          color: '#f59e0b',
+          kind: 'spotPerpCvd',
+          map: new Map(data.spot.map((p) => [p.time, { spot: p.value, perp: perpMap.get(p.time) }])),
+        };
+      }
+      if (ind.kind === 'openInterest' && Array.isArray(data) && data.length) {
+        return {
+          id: ind.id,
+          label: 'OI',
+          color: ind.color,
+          kind: 'openInterest',
+          map: new Map(data.map((p) => [p.time, p.oiUsd])),
+        };
+      }
+      if (ind.kind === 'fundingRate' && Array.isArray(data) && data.length) {
+        return {
+          id: ind.id,
+          label: 'Funding',
+          color: ind.color,
+          kind: 'fundingRate',
+          map: new Map(data.map((p) => [p.time, p.rate * 100])),
         };
       }
       return null;
@@ -964,6 +1194,14 @@ export default function CoinDetailPage({
         lastCandlesSummary,
       } : null;
 
+      const resolvedDeriv = derivativesData || await fetchDerivativesCached(coin.symbol, timeframe).catch(() => null);
+      const orderFlowPayload = buildOrderFlowSummarySnapshot({
+        candles,
+        perpCandles: resolvedDeriv?.perpCandles || [],
+        derivativesData: resolvedDeriv,
+        timeframe,
+      });
+
       const result = await summarizeCoinTimelineWithAI({
         coin,
         metadata,
@@ -972,6 +1210,7 @@ export default function CoinDetailPage({
         tokenomics: tokenomicsPayload,
         wyckoff: wyckoffPayload,
         chart: chartPayload,
+        orderFlow: orderFlowPayload,
         accessToken,
       });
       setTimelineSummary(result);
@@ -985,9 +1224,11 @@ export default function CoinDetailPage({
     candles,
     coin,
     currentPrice,
+    derivativesData,
     effectiveCoinSources?.extra_links?.timeline_empty_note,
     events,
     canUseAiFeatures,
+    fetchDerivativesCached,
     isSummarizingTimeline,
     kijunSignal,
     marketCap,
@@ -1053,6 +1294,7 @@ export default function CoinDetailPage({
       const width = Math.max(200, Math.floor(entry.contentRect.width));
       const height = Math.max(320, Math.floor(entry.contentRect.height));
       chartRef.current.applyOptions({ width, height });
+      setChartRevision((n) => n + 1);
     });
     observer.observe(host);
 
@@ -1100,6 +1342,10 @@ export default function CoinDetailPage({
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
+
+    const existingRange = (!shouldFitRef.current && !preserveRangeRef.current)
+      ? chart.timeScale().getVisibleLogicalRange()
+      : null;
 
     if (priceSeriesRef.current) {
       chart.removeSeries(priceSeriesRef.current);
@@ -1153,10 +1399,17 @@ export default function CoinDetailPage({
       scaleMargins: { top: 0.12, bottom: 0.26 },
     });
 
+    const futureWhitespace = buildFutureTimestamps(candles, 365).map((time) => ({ time }));
     priceSeries.setData(
       chartType === 'candles'
-        ? candles.map(({ time, open, high, low, close }) => ({ time, open, high, low, close }))
-        : candles.map(({ time, close }) => ({ time, value: close })),
+        ? [
+          ...candles.map(({ time, open, high, low, close }) => ({ time, open, high, low, close })),
+          ...futureWhitespace,
+        ]
+        : [
+          ...candles.map(({ time, close }) => ({ time, value: close })),
+          ...futureWhitespace,
+        ],
     );
 
     if (kijunValue !== null && (!showKijun || !timeframeConfig.isDaily)) {
@@ -1300,6 +1553,18 @@ export default function CoinDetailPage({
             bearishFill: 'rgba(239, 83, 80, 0.10)',
           }));
         }
+      } else if (ind.kind === 'orderbookLiquidity' && data?.buckets?.length) {
+        priceSeries.attachPrimitive(new OrderbookLiquidityPrimitive(data, {
+          isDark: theme === 'dark',
+        }));
+      } else if (ind.kind === 'liqHeatmap' && Array.isArray(data) && data.length) {
+        priceSeries.attachPrimitive(new LiquidationHeatmapPrimitive(data, {
+          isDark: theme === 'dark',
+        }));
+      } else if (ind.kind === 'footprint' && Array.isArray(data) && data.length) {
+        priceSeries.attachPrimitive(new FootprintPrimitive(data, {
+          isDark: theme === 'dark',
+        }));
       }
     }
 
@@ -1412,14 +1677,124 @@ export default function CoinDetailPage({
           lineStyle: LineStyle.Dashed,
           axisLabelVisible: false,
         });
+      } else if (ind.kind === 'volumeDelta' && Array.isArray(data) && data.length) {
+        const pane = chart.addPane();
+        pane.setStretchFactor(0.28);
+        const usdFormat = {
+          type: 'custom',
+          minMove: 1,
+          formatter: formatCompactUsdAxis,
+        };
+        const deltaSeries = registerSeries(pane.addSeries(HistogramSeries, {
+          priceLineVisible: false,
+          lastValueVisible: true,
+          priceFormat: usdFormat,
+          title: 'Delta',
+        }));
+        deltaSeries.setData(data.map((p) => ({
+          time: p.time,
+          value: p.value,
+          color: p.value >= 0 ? colors.up : colors.down,
+        })));
+      } else if (ind.kind === 'cvd' && Array.isArray(data) && data.length) {
+        const pane = chart.addPane();
+        pane.setStretchFactor(0.28);
+        const usdFormat = {
+          type: 'custom',
+          minMove: 1,
+          formatter: formatCompactUsdAxis,
+        };
+        const cvdSeries = registerSeries(pane.addSeries(LineSeries, {
+          color: ind.color,
+          lineWidth: 1.5,
+          priceLineVisible: false,
+          lastValueVisible: true,
+          priceFormat: usdFormat,
+          title: 'CVD',
+        }));
+        cvdSeries.setData(data);
+      } else if (ind.kind === 'spotPerpCvd' && data?.spot?.length) {
+        const pane = chart.addPane();
+        pane.setStretchFactor(0.32);
+        const usdFormat = {
+          type: 'custom',
+          minMove: 1,
+          formatter: formatCompactUsdAxis,
+        };
+        const spotS = registerSeries(pane.addSeries(LineSeries, {
+          color: '#22c55e',
+          lineWidth: 1.8,
+          priceLineVisible: false,
+          lastValueVisible: true,
+          priceFormat: usdFormat,
+          title: 'Spot CVD',
+        }));
+        spotS.setData(data.spot);
+        const perpS = registerSeries(pane.addSeries(LineSeries, {
+          color: '#f59e0b',
+          lineWidth: 1.5,
+          priceLineVisible: false,
+          lastValueVisible: true,
+          priceFormat: usdFormat,
+          title: 'Perp CVD',
+        }));
+        perpS.setData(data.perp);
+        spotS.createPriceLine({
+          price: 0,
+          color: theme === 'dark' ? 'rgba(154, 160, 166, 0.35)' : 'rgba(107, 114, 128, 0.35)',
+          lineWidth: 1,
+          lineStyle: LineStyle.Dashed,
+          axisLabelVisible: false,
+        });
+      } else if (ind.kind === 'openInterest' && Array.isArray(data) && data.length) {
+        const pane = chart.addPane();
+        pane.setStretchFactor(0.28);
+        const usdFormat = {
+          type: 'custom',
+          minMove: 1,
+          formatter: formatCompactUsdAxis,
+        };
+        const oiSeries = registerSeries(pane.addSeries(AreaSeries, {
+          lineColor: ind.color,
+          topColor: theme === 'dark' ? 'rgba(56, 189, 248, 0.24)' : 'rgba(2, 132, 199, 0.20)',
+          bottomColor: 'rgba(56, 189, 248, 0.0)',
+          lineWidth: 1.8,
+          priceLineVisible: false,
+          lastValueVisible: true,
+          priceFormat: usdFormat,
+          title: 'OI',
+        }));
+        oiSeries.setData(data.map((p) => ({ time: p.time, value: p.oiUsd })));
+      } else if (ind.kind === 'fundingRate' && Array.isArray(data) && data.length) {
+        const pane = chart.addPane();
+        pane.setStretchFactor(0.24);
+        const rateFormat = {
+          type: 'custom',
+          minMove: 0.0001,
+          formatter: (v) => (Number.isFinite(v) ? `${v > 0 ? '+' : ''}${v.toFixed(4)}%` : '0%'),
+        };
+        const fundingSeries = registerSeries(pane.addSeries(HistogramSeries, {
+          priceLineVisible: false,
+          lastValueVisible: true,
+          priceFormat: rateFormat,
+          title: 'Funding',
+        }));
+        fundingSeries.setData(data.map((p) => ({
+          time: p.time,
+          value: p.rate * 100,
+          color: p.rate >= 0 ? colors.up : colors.down,
+        })));
       }
     }
 
     indicatorSeriesRef.current = addedIndicatorSeries;
     if (chartHostRef.current) {
+      const targetHeight = isChartFullscreenRef.current
+        ? Math.max(320, chartHostRef.current.clientHeight || chartHeight)
+        : chartHeight;
       chart.applyOptions({
         width: Math.max(200, chartHostRef.current.clientWidth || 640),
-        height: chartHeight,
+        height: targetHeight,
       });
     }
 
@@ -1427,8 +1802,15 @@ export default function CoinDetailPage({
       chart.timeScale().setVisibleLogicalRange(preserveRangeRef.current);
       preserveRangeRef.current = null;
     } else if (shouldFitRef.current) {
-      chart.timeScale().fitContent();
+      const hasIchimoku = computedIndicators.some((entry) => entry.ind.kind === 'ichimoku');
+      const rightPad = hasIchimoku ? 30 : 12;
+      chart.timeScale().setVisibleLogicalRange({
+        from: 0,
+        to: Math.max(0, candles.length - 1) + rightPad,
+      });
       shouldFitRef.current = false;
+    } else if (existingRange) {
+      chart.timeScale().setVisibleLogicalRange(existingRange);
     }
     setChartRevision((n) => n + 1);
   }, [candles, chartHeight, chartType, computedIndicators, theme, kijunValue, isWindowPositive, showKijun, kijunPeriod, kijunPoints, timeframeConfig.isDaily]);
@@ -1666,9 +2048,14 @@ export default function CoinDetailPage({
         className="detail-tab-panel coin-fa-split"
         hidden={activeTab !== 'fa'}
       >
-        <section className="watchlist-panel coin-chart-panel">
+        <section className={`watchlist-panel coin-chart-panel ${isChartFullscreen ? 'is-fullscreen' : ''}`}>
         <div className="coin-chart-toolbar">
           <div className="coin-chart-toolbar-left">
+            {isChartFullscreen && (
+              <span className="chart-fullscreen-coin">
+                {coin.name} <span>{coin.symbol}</span>
+              </span>
+            )}
             <div className="chart-type-group" role="group" aria-label="Chart type">
               <button
                 type="button"
@@ -1765,6 +2152,21 @@ export default function CoinDetailPage({
                                   {item.kind === 'ichimoku' && (
                                     <span className="indicator-meta-tag">{item.tenkan},{item.kijun},{item.senkouB}</span>
                                   )}
+                                  {item.kind === 'footprint' && (
+                                    <input
+                                      type="number"
+                                      min="6"
+                                      max="20"
+                                      className="indicator-period-input"
+                                      title="Price rows per candle (6–20)"
+                                      aria-label="Footprint rows per candle"
+                                      value={item.rows || 10}
+                                      onChange={(e) => {
+                                        const val = Math.min(20, Math.max(6, Math.floor(Number(e.target.value) || 10)));
+                                        updateIndicatorParam(item.id, 'rows', val);
+                                      }}
+                                    />
+                                  )}
                                   {item.kind === 'stochRsi' && (
                                     <span className="indicator-meta-tag">{item.rsiPeriod},{item.stochPeriod}</span>
                                   )}
@@ -1815,18 +2217,30 @@ export default function CoinDetailPage({
             ))}
           </div>
 
-          {chartType !== 'tradingview' && (
+          <div className="coin-chart-toolbar-actions">
+            {chartType !== 'tradingview' && (
+              <button
+                type="button"
+                className={`icon-button refresh-button ${isLoading ? 'is-spinning' : ''}`}
+                title="Refresh chart"
+                aria-label="Refresh chart"
+                onClick={() => loadCandles(timeframe)}
+                disabled={isLoading}
+              >
+                <RefreshCw size={16} />
+              </button>
+            )}
             <button
               type="button"
-              className={`icon-button refresh-button ${isLoading ? 'is-spinning' : ''}`}
-              title="Refresh chart"
-              aria-label="Refresh chart"
-              onClick={() => loadCandles(timeframe)}
-              disabled={isLoading}
+              className={`icon-button chart-fullscreen-button ${isChartFullscreen ? 'is-active' : ''}`}
+              title={isChartFullscreen ? 'Exit fullscreen (Esc)' : 'Fullscreen chart'}
+              aria-label={isChartFullscreen ? 'Exit fullscreen chart' : 'Expand chart to fullscreen'}
+              aria-pressed={isChartFullscreen}
+              onClick={() => setIsChartFullscreen((current) => !current)}
             >
-              <RefreshCw size={16} />
+              {isChartFullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
             </button>
-          )}
+          </div>
         </div>
 
         {chartType !== 'tradingview' && (
@@ -1857,6 +2271,46 @@ export default function CoinDetailPage({
                       </React.Fragment>
                     );
                   }
+                  if (entry.kind === 'spotPerpCvd') {
+                    if (!val || (!Number.isFinite(val.spot) && !Number.isFinite(val.perp))) return null;
+                    return (
+                      <span key={entry.id} style={{ color: entry.color }}>
+                        S/P CVD <strong>{formatSignedCompactUsd(val.spot)} / {formatSignedCompactUsd(val.perp)}</strong>
+                      </span>
+                    );
+                  }
+                  if (entry.kind === 'volumeDelta') {
+                    if (!Number.isFinite(val)) return null;
+                    return (
+                      <span key={entry.id} className={val >= 0 ? 'ohlc-pos' : 'ohlc-neg'}>
+                        {entry.label} <strong>{formatSignedCompactUsd(val)}</strong>
+                      </span>
+                    );
+                  }
+                  if (entry.kind === 'cvd') {
+                    if (!Number.isFinite(val)) return null;
+                    return (
+                      <span key={entry.id} style={{ color: entry.color }}>
+                        {entry.label} <strong>{formatSignedCompactUsd(val)}</strong>
+                      </span>
+                    );
+                  }
+                  if (entry.kind === 'openInterest') {
+                    if (!Number.isFinite(val)) return null;
+                    return (
+                      <span key={entry.id} style={{ color: entry.color }}>
+                        {entry.label} <strong>{formatCompact(val)}</strong>
+                      </span>
+                    );
+                  }
+                  if (entry.kind === 'fundingRate') {
+                    if (!Number.isFinite(val)) return null;
+                    return (
+                      <span key={entry.id} className={val >= 0 ? 'ohlc-pos' : 'ohlc-neg'}>
+                        {entry.label} <strong>{`${val > 0 ? '+' : ''}${val.toFixed(4)}%`}</strong>
+                      </span>
+                    );
+                  }
                   if (!Number.isFinite(val)) return null;
                   const formatted = (entry.kind === 'rsi' || entry.kind === 'stochRsi')
                     ? val.toFixed(1)
@@ -1870,6 +2324,35 @@ export default function CoinDetailPage({
                 {activeCandleChange !== null && (
                   <span className={activeCandleChange >= 0 ? 'ohlc-pos' : 'ohlc-neg'}>
                     {formatPercent(activeCandleChange)}
+                  </span>
+                )}
+                {enabledIndicators.some((item) => item.kind === 'orderbookLiquidity')
+                  && Number.isFinite(derivativesData?.orderbook?.bidRatio5Pct) && (
+                    <span className="ohlc-flow-pill">
+                      Bid/Ask ±5%: {(derivativesData.orderbook.bidRatio5Pct * 100).toFixed(0)}% / {((1 - derivativesData.orderbook.bidRatio5Pct) * 100).toFixed(0)}%
+                    </span>
+                )}
+                {enabledIndicators.some((item) => item.kind === 'liqHeatmap') && (
+                  <>
+                    <span className="ohlc-flow-pill">Est. Liq (Model)</span>
+                    <a
+                      className="ohlc-coinglass-link"
+                      href={derivativesData?.coinglassUrl || `https://www.coinglass.com/pro/futures/LiquidationHeatMap?coin=${encodeURIComponent(coin.symbol)}`}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                    >
+                      CoinGlass <ExternalLink size={11} />
+                    </a>
+                  </>
+                )}
+                {needsDerivatives && isLoadingDerivatives && (
+                  <span className="ohlc-flow-pill">Loading flow…</span>
+                )}
+                {isFootprintEnabled && (
+                  <span className="ohlc-flow-pill">
+                    {isLoadingFootprint
+                      ? 'Loading footprint…'
+                      : `Footprint (${footprintIndicator?.rows || 10} rows · Zoom in for Bid×Ask)`}
                   </span>
                 )}
               </>
@@ -1886,12 +2369,12 @@ export default function CoinDetailPage({
         <div
           className="coin-chart-stage"
           hidden={chartType === 'tradingview'}
-          style={{ height: `${chartHeight}px`, minHeight: `${chartHeight}px` }}
+          style={isChartFullscreen ? undefined : { height: `${chartHeight}px`, minHeight: `${chartHeight}px` }}
         >
           <div
             ref={chartHostRef}
             className="chart-lwc-host"
-            style={{ height: `${chartHeight}px` }}
+            style={isChartFullscreen ? undefined : { height: `${chartHeight}px` }}
           />
           {showEvents && !isLoading && !error && candles.length > 0 && visibleEvents.length > 0 && (
             <CoinEventsOverlay

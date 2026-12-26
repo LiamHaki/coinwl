@@ -918,9 +918,11 @@ export function parseGeminiSummaryResponse(rawText) {
   const rawSections = parsed.sections && typeof parsed.sections === 'object' ? parsed.sections : {};
   const sections = {
     catalysts: sanitizeList(rawSections.catalysts, 3, 480),
+    orderFlow: sanitizeList(rawSections.orderFlow, 2, 260),
     wyckoff: sanitizeList(rawSections.wyckoff, 2, 240),
   };
   const hasSectionItems = sections.catalysts.length > 0
+    || sections.orderFlow.length > 0
     || sections.wyckoff.length > 0;
 
   const bullets = Array.isArray(parsed.bullets)
@@ -958,6 +960,17 @@ function fmtOptPrice(val) {
   return `$${n.toFixed(6)}`;
 }
 
+function fmtOptSignedUsd(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return 'N/A';
+  const sign = n < 0 ? '-' : (n > 0 ? '+' : '');
+  const abs = Math.abs(n);
+  if (abs >= 1e9) return `${sign}$${(abs / 1e9).toFixed(2)}B`;
+  if (abs >= 1e6) return `${sign}$${(abs / 1e6).toFixed(2)}M`;
+  if (abs >= 1e3) return `${sign}$${(abs / 1e3).toFixed(1)}K`;
+  return `${sign}$${abs.toFixed(0)}`;
+}
+
 function buildGeminiSummaryPrompt({
   name,
   symbol,
@@ -967,6 +980,7 @@ function buildGeminiSummaryPrompt({
   tokenomics = null,
   wyckoff = null,
   chart = null,
+  orderFlow = null,
 }) {
   const todayIso = new Date().toISOString().slice(0, 10);
 
@@ -1008,6 +1022,20 @@ function buildGeminiSummaryPrompt({
     ].join('\n')
     : 'N/A';
 
+  const orderFlowBlock = orderFlow && typeof orderFlow === 'object'
+    ? [
+      `- Recent ${orderFlow.windowBars || ''} bars (${orderFlow.timeframe || '4h'}) Spot Delta: ${fmtOptSignedUsd(orderFlow.spotDeltaRecentUsd)} | Perp Delta: ${fmtOptSignedUsd(orderFlow.perpDeltaRecentUsd)}`,
+      ...(orderFlow.cvdSignal ? [`- Spot vs Perp Signal: ${orderFlow.cvdSignal}`] : []),
+      `- Open Interest: ${fmtOptCompactUsd(orderFlow.oiLatestUsd)} | 7D OI Change: ${fmtOptNum(orderFlow.oiChange7dPct, '%')}`,
+      `- Funding Rate Latest: ${fmtOptNum(orderFlow.fundingLatestPct, '%', 4)} | Avg: ${fmtOptNum(orderFlow.fundingAvgPct, '%', 4)}`,
+      `- Bid/Ask Ratio (±5%): ${Number.isFinite(orderFlow.bidRatio5Pct) ? `${orderFlow.bidRatio5Pct.toFixed(1)}% Bid / ${(100 - orderFlow.bidRatio5Pct).toFixed(1)}% Ask` : 'N/A'}`,
+      ...(orderFlow.topBidWall ? [`- Largest Bid Wall: ${fmtOptCompactUsd(orderFlow.topBidWall.usd)} @ ${fmtOptPrice(orderFlow.topBidWall.price)}`] : []),
+      ...(orderFlow.topAskWall ? [`- Largest Ask Wall: ${fmtOptCompactUsd(orderFlow.topAskWall.usd)} @ ${fmtOptPrice(orderFlow.topAskWall.price)}`] : []),
+      ...(orderFlow.nearestShortLiqPrice ? [`- Est. Short Liq Cluster (model): ~${fmtOptPrice(orderFlow.nearestShortLiqPrice)}`] : []),
+      ...(orderFlow.nearestLongLiqPrice ? [`- Est. Long Liq Cluster (model): ~${fmtOptPrice(orderFlow.nearestLongLiqPrice)}`] : []),
+    ].join('\n')
+    : 'N/A';
+
   return `Bạn là chuyên viên phân tích thị trường crypto chuyên sâu (theo phương pháp Wyckoff + đánh giá cơ bản & catalyst). Hãy viết bản tóm tắt phân tích ngắn gọn, thực tế, sắc nét bằng TIẾNG VIỆT cho ${name} (${symbol}) tính đến ${todayIso}.
 
 PROJECT OVERVIEW:
@@ -1018,6 +1046,9 @@ ${tokBlock}
 
 WYCKOFF & MOMENTUM (1D SNAPSHOT):
 ${wyckBlock}
+
+ORDER FLOW & DERIVATIVES:
+${orderFlowBlock}
 
 CHART CONTEXT:
 ${chartBlock}
@@ -1034,6 +1065,9 @@ Chỉ trả về MỘT JSON object hợp lệ theo đúng cấu trúc sau (khôn
     "catalysts": [
       "1-3 gạch đầu dòng phân tích sâu theo tư duy Sự kiện -> Ý nghĩa (What -> So What?), tối đa 2-3 câu mỗi ý."
     ],
+    "orderFlow": [
+      "1-2 ý SIÊU GỌN (1 câu ngắn ~15-25 từ mỗi ý) về dòng tiền Spot vs Perp (CVD), OI, Funding và tường thanh khoản Bid/Ask. Trả [] nếu ORDER FLOW & DERIVATIVES là N/A."
+    ],
     "wyckoff": [
       "1-2 ý SIÊU GỌN (1 câu ngắn ~15-25 từ mỗi ý), chỉ nêu kết luận chính về cấu trúc giá/Kijun, RS vs BTC, nén ATR và dòng tiền CMF."
     ]
@@ -1042,11 +1076,12 @@ Chỉ trả về MỘT JSON object hợp lệ theo đúng cấu trúc sau (khôn
 }
 
 Quy tắc BẮT BUỘC:
-- Viết toàn bộ nội dung bằng TIẾNG VIỆT tự nhiên, súc tích như chuyên viên phân tích cho trader (giữ nguyên các thuật ngữ chuẩn như Kijun, RS 14D, ATR, CMF, LPS, SOS).
+- Viết toàn bộ nội dung bằng TIẾNG VIỆT tự nhiên, súc tích như chuyên viên phân tích cho trader (giữ nguyên các thuật ngữ chuẩn như Kijun, RS 14D, ATR, CMF, CVD, Spot/Perp, OI, Funding, Bid/Ask, LPS, SOS).
 - Với mục "sections.catalysts" — KHÔNG CHỈ LẶP LẠI TIÊU ĐỀ TIN, hãy giải thích rõ "Tin này thì sao? (So What?)":
   1. Vai trò / bối cảnh: tin này chứng minh điều gì (traction sử dụng thực tế, xây nền sản phẩm/kỹ thuật, hay tác động cung/cầu trực tiếp)?
   2. Độ mạnh của catalyst: phân biệt rõ giữa tin tác động giá trực tiếp (listing/delist sàn lớn, buyback/burn, hack/exploit) với tin xây narrative/sản phẩm dài hạn.
   3. Tác động về token (Value Accrual): nếu dữ liệu KHÔNG nêu rõ cơ chế chia doanh thu/buyback/burn cho token thì PHẢI nói thẳng là "chưa rõ mức độ tích lũy giá trị trực tiếp về token" — tuyệt đối không tự bịa.
+- Với "sections.orderFlow": 1-2 ý ngắn gọn (~15-25 từ/ý) nói thẳng lực Spot vs Perp, OI, Funding hoặc tường Bid/Ask (nếu có vùng Est. Liq chỉ nói là vùng ước lượng); nếu không có dữ liệu thì trả [].
 - Với "sections.wyckoff": 1-2 ý hoàn toàn khác nhau, cô đọng (~15-25 từ mỗi ý), không lặp lại cùng một nhận định.
 - KHÔNG thêm đoạn kết bài hay lời khuyên mua/bán tổng hợp ở cuối.
 - "outlook": chọn 1 trong "bullish", "bearish", "mixed", hoặc "neutral".
@@ -1256,11 +1291,12 @@ export default async function handler(req, res) {
     const tokenomics = body?.tokenomics && typeof body.tokenomics === 'object' ? body.tokenomics : null;
     const wyckoff = body?.wyckoff && typeof body.wyckoff === 'object' ? body.wyckoff : null;
     const chart = body?.chart && typeof body.chart === 'object' ? body.chart : null;
+    const orderFlow = body?.orderFlow && typeof body.orderFlow === 'object' ? body.orderFlow : null;
     const timelineEmptyNote = typeof body?.timelineEmptyNote === 'string'
       ? body.timelineEmptyNote.trim().slice(0, 240)
       : '';
 
-    if (!cleanEvents.length && !tokenomics && !wyckoff && !chart) {
+    if (!cleanEvents.length && !tokenomics && !wyckoff && !chart && !orderFlow) {
       return res.status(400).json({ error: 'Không có đủ dữ liệu để tạo bản phân tích AI.' });
     }
 
@@ -1274,6 +1310,7 @@ export default async function handler(req, res) {
       tokenomics,
       wyckoff,
       chart,
+      orderFlow,
     });
     try {
       const { payload, modelUsed } = await callGeminiWithFallback({
