@@ -1254,16 +1254,18 @@ export default function CoinDetailPage({
           priceFormat,
         };
         const isDarkTheme = theme === 'dark';
-        const spanAColor = isDarkTheme ? 'rgba(74, 222, 128, 0.55)' : 'rgba(22, 163, 74, 0.55)';
-        const spanBColor = isDarkTheme ? 'rgba(248, 113, 113, 0.55)' : 'rgba(220, 38, 38, 0.55)';
+        const tenkanColor = isDarkTheme ? 'rgba(56, 189, 248, 0.48)' : 'rgba(14, 165, 233, 0.48)';
+        const chikouColor = isDarkTheme ? 'rgba(167, 139, 250, 0.42)' : 'rgba(139, 92, 246, 0.45)';
+        const spanAColor = isDarkTheme ? 'rgba(74, 222, 128, 0.28)' : 'rgba(22, 163, 74, 0.30)';
+        const spanBColor = isDarkTheme ? 'rgba(248, 113, 113, 0.28)' : 'rgba(220, 38, 38, 0.30)';
         if (data.tenkan?.length) {
-          registerSeries(chart.addSeries(LineSeries, { ...opts, color: '#38bdf8', lineWidth: 1.5 })).setData(data.tenkan);
+          registerSeries(chart.addSeries(LineSeries, { ...opts, color: tenkanColor, lineWidth: 1 })).setData(data.tenkan);
         }
         if (data.kijun?.length) {
           registerSeries(chart.addSeries(LineSeries, { ...opts, color: '#f59e0b', lineWidth: 1.5 })).setData(data.kijun);
         }
         if (data.chikou?.length) {
-          registerSeries(chart.addSeries(LineSeries, { ...opts, color: '#a78bfa', lineWidth: 1.5 })).setData(data.chikou);
+          registerSeries(chart.addSeries(LineSeries, { ...opts, color: chikouColor, lineWidth: 1 })).setData(data.chikou);
         }
         let senkouASeries = null;
         if (data.senkouA?.length) {
@@ -1275,8 +1277,8 @@ export default function CoinDetailPage({
         }
         if (senkouASeries && data.cloud?.length) {
           senkouASeries.attachPrimitive(new IchimokuCloudPrimitive(data.cloud, {
-            bullishFill: isDarkTheme ? 'rgba(34, 197, 94, 0.16)' : 'rgba(22, 163, 74, 0.14)',
-            bearishFill: isDarkTheme ? 'rgba(239, 68, 68, 0.16)' : 'rgba(220, 38, 38, 0.14)',
+            bullishFill: isDarkTheme ? 'rgba(34, 197, 94, 0.09)' : 'rgba(22, 163, 74, 0.08)',
+            bearishFill: isDarkTheme ? 'rgba(239, 68, 68, 0.09)' : 'rgba(220, 38, 38, 0.08)',
           }));
         }
       }
