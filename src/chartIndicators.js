@@ -270,37 +270,75 @@ function computeMidlineSeries(candles, period) {
   return result;
 }
 
+function estimateCandleStepSeconds(candles) {
+  if (!Array.isArray(candles) || candles.length < 2) return 86400;
+  const start = Math.max(1, candles.length - 10);
+  const diffs = [];
+  for (let i = start; i < candles.length; i += 1) {
+    const diff = Number(candles[i].time) - Number(candles[i - 1].time);
+    if (Number.isFinite(diff) && diff > 0) diffs.push(diff);
+  }
+  if (!diffs.length) return 86400;
+  diffs.sort((a, b) => a - b);
+  return diffs[Math.floor(diffs.length / 2)];
+}
+
 export function computeIchimoku(candles, tenkanPeriod = 9, kijunPeriod = 26, senkouBPeriod = 52) {
   if (!Array.isArray(candles) || !candles.length) {
-    return { tenkan: [], kijun: [], senkouA: [], senkouB: [] };
+    return { tenkan: [], kijun: [], senkouA: [], senkouB: [], chikou: [], cloud: [] };
   }
   const tArr = computeMidlineSeries(candles, tenkanPeriod);
   const kArr = computeMidlineSeries(candles, kijunPeriod);
   const sbArr = computeMidlineSeries(candles, senkouBPeriod);
   const displacement = clampInt(kijunPeriod, 26, 1, 200);
+  const stepSec = estimateCandleStepSeconds(candles);
 
   const tenkan = [];
   const kijun = [];
+  const chikou = [];
   const senkouA = [];
   const senkouB = [];
+  const cloud = [];
 
   for (let i = 0; i < candles.length; i += 1) {
     const time = candles[i].time;
     if (Number.isFinite(tArr[i])) tenkan.push({ time, value: tArr[i] });
     if (Number.isFinite(kArr[i])) kijun.push({ time, value: kArr[i] });
 
-    // Align displaced spans to existing candle timestamps so series stay strictly aligned
+    // Chikou Span (Lagging Span): current close plotted `displacement` bars behind
+    if (i >= displacement && Number.isFinite(candles[i].close)) {
+      chikou.push({ time: candles[i - displacement].time, value: candles[i].close });
+    }
+
+    // Historical Senkou spans shifted forward onto existing candle timestamps
     const srcIdx = i - displacement;
     if (srcIdx >= 0) {
-      if (Number.isFinite(tArr[srcIdx]) && Number.isFinite(kArr[srcIdx])) {
-        senkouA.push({ time, value: (tArr[srcIdx] + kArr[srcIdx]) / 2 });
-      }
-      if (Number.isFinite(sbArr[srcIdx])) {
-        senkouB.push({ time, value: sbArr[srcIdx] });
-      }
+      const valA = (Number.isFinite(tArr[srcIdx]) && Number.isFinite(kArr[srcIdx]))
+        ? (tArr[srcIdx] + kArr[srcIdx]) / 2
+        : null;
+      const valB = Number.isFinite(sbArr[srcIdx]) ? sbArr[srcIdx] : null;
+      if (valA !== null) senkouA.push({ time, value: valA });
+      if (valB !== null) senkouB.push({ time, value: valB });
+      if (valA !== null && valB !== null) cloud.push({ time, senkouA: valA, senkouB: valB });
     }
   }
-  return { tenkan, kijun, senkouA, senkouB };
+
+  // Project Senkou spans & Kumo Cloud `displacement` bars into the future
+  const lastTime = candles[candles.length - 1].time;
+  for (let k = 1; k <= displacement; k += 1) {
+    const futureTime = lastTime + k * stepSec;
+    const srcIdx = candles.length - displacement + k - 1;
+    if (srcIdx < 0 || srcIdx >= candles.length) continue;
+    const valA = (Number.isFinite(tArr[srcIdx]) && Number.isFinite(kArr[srcIdx]))
+      ? (tArr[srcIdx] + kArr[srcIdx]) / 2
+      : null;
+    const valB = Number.isFinite(sbArr[srcIdx]) ? sbArr[srcIdx] : null;
+    if (valA !== null) senkouA.push({ time: futureTime, value: valA });
+    if (valB !== null) senkouB.push({ time: futureTime, value: valB });
+    if (valA !== null && valB !== null) cloud.push({ time: futureTime, senkouA: valA, senkouB: valB });
+  }
+
+  return { tenkan, kijun, senkouA, senkouB, chikou, cloud };
 }
 
 function computeRSIArray(candles, period = 14) {

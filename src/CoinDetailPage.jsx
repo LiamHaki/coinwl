@@ -49,6 +49,7 @@ import {
   loadIndicatorPrefs,
   saveIndicatorPrefs,
 } from './chartIndicators';
+import { IchimokuCloudPrimitive } from './ichimokuCloudPrimitive';
 import TradingViewWidget from './TradingViewWidget';
 import {
   deleteSupabaseCoinEvent,
@@ -1252,10 +1253,32 @@ export default function CoinDetailPage({
           crosshairMarkerVisible: false,
           priceFormat,
         };
-        if (data.tenkan?.length) registerSeries(chart.addSeries(LineSeries, { ...opts, color: '#38bdf8', lineWidth: 1 })).setData(data.tenkan);
-        if (data.kijun?.length) registerSeries(chart.addSeries(LineSeries, { ...opts, color: '#f59e0b', lineWidth: 1 })).setData(data.kijun);
-        if (data.senkouA?.length) registerSeries(chart.addSeries(LineSeries, { ...opts, color: colors.up, lineWidth: 1, lineStyle: LineStyle.Dashed })).setData(data.senkouA);
-        if (data.senkouB?.length) registerSeries(chart.addSeries(LineSeries, { ...opts, color: colors.down, lineWidth: 1, lineStyle: LineStyle.Dashed })).setData(data.senkouB);
+        const isDarkTheme = theme === 'dark';
+        const spanAColor = isDarkTheme ? 'rgba(74, 222, 128, 0.55)' : 'rgba(22, 163, 74, 0.55)';
+        const spanBColor = isDarkTheme ? 'rgba(248, 113, 113, 0.55)' : 'rgba(220, 38, 38, 0.55)';
+        if (data.tenkan?.length) {
+          registerSeries(chart.addSeries(LineSeries, { ...opts, color: '#38bdf8', lineWidth: 1.5 })).setData(data.tenkan);
+        }
+        if (data.kijun?.length) {
+          registerSeries(chart.addSeries(LineSeries, { ...opts, color: '#f59e0b', lineWidth: 1.5 })).setData(data.kijun);
+        }
+        if (data.chikou?.length) {
+          registerSeries(chart.addSeries(LineSeries, { ...opts, color: '#a78bfa', lineWidth: 1.5 })).setData(data.chikou);
+        }
+        let senkouASeries = null;
+        if (data.senkouA?.length) {
+          senkouASeries = registerSeries(chart.addSeries(LineSeries, { ...opts, color: spanAColor, lineWidth: 1 }));
+          senkouASeries.setData(data.senkouA);
+        }
+        if (data.senkouB?.length) {
+          registerSeries(chart.addSeries(LineSeries, { ...opts, color: spanBColor, lineWidth: 1 })).setData(data.senkouB);
+        }
+        if (senkouASeries && data.cloud?.length) {
+          senkouASeries.attachPrimitive(new IchimokuCloudPrimitive(data.cloud, {
+            bullishFill: isDarkTheme ? 'rgba(34, 197, 94, 0.16)' : 'rgba(22, 163, 74, 0.14)',
+            bearishFill: isDarkTheme ? 'rgba(239, 68, 68, 0.16)' : 'rgba(220, 38, 38, 0.14)',
+          }));
+        }
       }
     }
 
