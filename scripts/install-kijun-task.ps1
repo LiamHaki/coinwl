@@ -18,7 +18,7 @@ $nodeCommand = Get-Command node.exe -ErrorAction Stop
 $nodePath = $nodeCommand.Source
 $powerShellPath = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-$arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -NodePath "{1}"' -f $runnerPath, $nodePath
+$arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" -NodePath "{1}"' -f $runnerPath, $nodePath
 $action = New-ScheduledTaskAction `
   -Execute $powerShellPath `
   -Argument $arguments `

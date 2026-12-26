@@ -1296,8 +1296,8 @@ export default function CoinDetailPage({
         const cloudHostSeries = senkouASeries || senkouBSeries;
         if (cloudHostSeries && data.cloud?.length) {
           cloudHostSeries.attachPrimitive(new IchimokuCloudPrimitive(data.cloud, {
-            bullishFill: 'rgba(67, 160, 71, 0.20)',
-            bearishFill: 'rgba(239, 83, 80, 0.20)',
+            bullishFill: 'rgba(67, 160, 71, 0.10)',
+            bearishFill: 'rgba(239, 83, 80, 0.10)',
           }));
         }
       }
