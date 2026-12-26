@@ -12,6 +12,7 @@ import {
   getEventTypeLabel,
   getSentimentMeta,
   getSourceChannelLabel,
+  isSameVietnamDay,
   matchEventToCandle,
   normalizeEventType,
   sanitizeEventUrl,
@@ -36,6 +37,7 @@ export default function CoinTimelineSection({
   onRefreshEvents,
   focusScrollNonce,
   isOwner = false,
+  canUseAI = false,
   coinSources = null,
   isSavingSources = false,
   isSyncingAI = false,
@@ -52,6 +54,7 @@ export default function CoinTimelineSection({
   onSummarizeAI = null,
 }) {
   const rowRefs = useRef(new Map());
+  const canRunAI = Boolean(isOwner || canUseAI);
   const [panelTab, setPanelTab] = useState('timeline');
   const [showSources, setShowSources] = useState(false);
   const [xHandlesInput, setXHandlesInput] = useState('');
@@ -59,6 +62,21 @@ export default function CoinTimelineSection({
   const [githubUrlInput, setGithubUrlInput] = useState('');
   const [tokenomistInput, setTokenomistInput] = useState('');
   const [sourcesError, setSourcesError] = useState('');
+
+  const COOLDOWN_MS = 6 * 60 * 60 * 1000;
+  const syncedAtMs = timelineSyncedAt ? Date.parse(timelineSyncedAt) : NaN;
+  const remainingCooldownMins = (
+    !isOwner
+    && canRunAI
+    && Number.isFinite(syncedAtMs)
+    && (Date.now() - syncedAtMs) < COOLDOWN_MS
+  )
+    ? Math.max(1, Math.ceil((COOLDOWN_MS - (Date.now() - syncedAtMs)) / 60000))
+    : 0;
+  const isSummaryGeneratedToday = Boolean(
+    timelineSummary?.generatedAt && isSameVietnamDay(timelineSummary.generatedAt),
+  );
+  const isMemberSummaryLockedToday = !isOwner && canRunAI && isSummaryGeneratedToday;
 
   useEffect(() => {
     setPanelTab('timeline');
@@ -148,12 +166,18 @@ export default function CoinTimelineSection({
               <Settings2 size={14} />
             </button>
           )}
-          {isOwner && onSyncAI && (
+          {canRunAI && onSyncAI && (
             <button
               type="button"
               className="button button-secondary timeline-action-btn timeline-sync-btn"
-              disabled={isSyncingAI}
-              title="Sync X, Blog/GitHub & Tree News with Gemini AI"
+              disabled={isSyncingAI || remainingCooldownMins > 0}
+              title={
+                remainingCooldownMins > 0
+                  ? `Vừa cập nhật gần đây — thử lại sau ${remainingCooldownMins} phút (cooldown 6h)`
+                  : (!isOwner
+                    ? 'Update timeline (tối đa 5 lượt/ngày, cooldown 6h/coin)'
+                    : 'Update timeline from X, Blog/GitHub & Tree News')
+              }
               onClick={onSyncAI}
             >
               {isSyncingAI ? (
@@ -161,19 +185,19 @@ export default function CoinTimelineSection({
               ) : (
                 <Sparkles size={13} />
               )}
-              <span>{isSyncingAI ? 'Syncing…' : 'Sync AI'}</span>
+              <span>{isSyncingAI ? 'Updating…' : 'Update'}</span>
             </button>
           )}
           <button
             type="button"
-            className={`button button-secondary ${isOwner ? 'timeline-icon-btn' : 'timeline-action-btn'}`}
+            className={`button button-secondary ${canRunAI ? 'timeline-icon-btn' : 'timeline-action-btn'}`}
             disabled={isLoadingEvents}
             title="Refresh live Tree News"
             aria-label="Refresh timeline"
             onClick={onRefreshEvents}
           >
             <RefreshCw size={14} className={isLoadingEvents ? 'is-spinning' : ''} />
-            {!isOwner && <span>{isLoadingEvents ? 'Loading…' : 'Refresh'}</span>}
+            {!canRunAI && <span>{isLoadingEvents ? 'Loading…' : 'Refresh'}</span>}
           </button>
         </div>
       </div>
@@ -273,28 +297,26 @@ export default function CoinTimelineSection({
         </div>
       )}
 
-      {isOwner && onSummarizeAI && (
-        <div className="timeline-subtabs" role="tablist" aria-label="Project timeline views">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={panelTab === 'timeline'}
-            className={`timeline-subtab ${panelTab === 'timeline' ? 'is-active' : ''}`}
-            onClick={() => setPanelTab('timeline')}
-          >
-            Timeline <span>{events.length}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={panelTab === 'summary'}
-            className={`timeline-subtab ${panelTab === 'summary' ? 'is-active' : ''}`}
-            onClick={() => setPanelTab('summary')}
-          >
-            <Sparkles size={12} /> AI Summary
-          </button>
-        </div>
-      )}
+      <div className="timeline-subtabs" role="tablist" aria-label="Project timeline views">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={panelTab === 'timeline'}
+          className={`timeline-subtab ${panelTab === 'timeline' ? 'is-active' : ''}`}
+          onClick={() => setPanelTab('timeline')}
+        >
+          Timeline <span>{events.length}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={panelTab === 'summary'}
+          className={`timeline-subtab ${panelTab === 'summary' ? 'is-active' : ''}`}
+          onClick={() => setPanelTab('summary')}
+        >
+          <Sparkles size={12} /> Summary
+        </button>
+      </div>
 
       {eventsError && (
         <div className="timeline-status-banner is-error" role="alert">
@@ -302,7 +324,7 @@ export default function CoinTimelineSection({
         </div>
       )}
 
-      {isOwner && onSummarizeAI && panelTab === 'summary' ? (
+      {panelTab === 'summary' ? (
         <div className="timeline-summary-pane" role="tabpanel">
           {summaryError && (
             <div className="timeline-status-banner is-error" role="alert">
@@ -311,25 +333,34 @@ export default function CoinTimelineSection({
           )}
 
           {!timelineSummary?.summary ? (
-            <div className="timeline-empty-state timeline-summary-cta">
-              <p className="timeline-empty-headline">Phân tích tổng hợp AI (Preview)</p>
-              <p className="timeline-empty-note">
-                Gemini tổng hợp dữ liệu hiện có của {coin.symbol} (Catalysts &amp; Cơ bản 30D · Phân tích kỹ thuật) bằng tiếng Việt — chỉ xem tạm, không lưu DB.
-              </p>
-              <button
-                type="button"
-                className="button button-primary timeline-action-btn timeline-sync-btn"
-                disabled={isSummarizingTimeline}
-                onClick={onSummarizeAI}
-              >
-                {isSummarizingTimeline ? (
-                  <LoaderCircle size={13} className="is-spinning" />
-                ) : (
-                  <Sparkles size={13} />
-                )}
-                <span>{isSummarizingTimeline ? 'Đang phân tích…' : 'Tạo phân tích AI'}</span>
-              </button>
-            </div>
+            canRunAI && onSummarizeAI ? (
+              <div className="timeline-empty-state timeline-summary-cta">
+                <p className="timeline-empty-headline">Phân tích tổng hợp (Summary)</p>
+                <p className="timeline-empty-note">
+                  Gemini tổng hợp dữ liệu hiện có của {coin.symbol} (Catalysts &amp; Cơ bản 30D · Phân tích kỹ thuật) bằng tiếng Việt và lưu lên hệ thống để mọi người cùng xem.
+                </p>
+                <button
+                  type="button"
+                  className="button button-primary timeline-action-btn timeline-sync-btn"
+                  disabled={isSummarizingTimeline}
+                  onClick={onSummarizeAI}
+                >
+                  {isSummarizingTimeline ? (
+                    <LoaderCircle size={13} className="is-spinning" />
+                  ) : (
+                    <Sparkles size={13} />
+                  )}
+                  <span>{isSummarizingTimeline ? 'Đang phân tích…' : 'Tạo Summary'}</span>
+                </button>
+              </div>
+            ) : (
+              <div className="timeline-empty-state timeline-summary-cta">
+                <p className="timeline-empty-headline">Chưa có bản Summary cho {coin.symbol}</p>
+                <p className="timeline-empty-note">
+                  Bản phân tích tổng hợp chưa được tạo cho đồng coin này.
+                </p>
+              </div>
+            )
           ) : (() => {
             const s = timelineSummary.summary;
             const sections = s.sections || {};
@@ -350,19 +381,30 @@ export default function CoinTimelineSection({
                       {timelineSummary.eventCount} tin · Full Brief
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    className="button button-secondary timeline-action-btn timeline-sync-btn"
-                    disabled={isSummarizingTimeline}
-                    onClick={onSummarizeAI}
-                  >
-                    {isSummarizingTimeline ? (
-                      <LoaderCircle size={12} className="is-spinning" />
-                    ) : (
-                      <RefreshCw size={12} />
-                    )}
-                    <span>{isSummarizingTimeline ? 'Đang cập nhật…' : 'Tạo lại'}</span>
-                  </button>
+                  {canRunAI && onSummarizeAI && (
+                    <button
+                      type="button"
+                      className="button button-secondary timeline-action-btn timeline-sync-btn"
+                      disabled={isSummarizingTimeline || isMemberSummaryLockedToday}
+                      title={
+                        isMemberSummaryLockedToday
+                          ? 'Mỗi coin chỉ tạo Summary 1 lần/ngày. Quay lại vào ngày mai.'
+                          : 'Tạo lại bản Summary mới (ghi đè bản cũ)'
+                      }
+                      onClick={onSummarizeAI}
+                    >
+                      {isSummarizingTimeline ? (
+                        <LoaderCircle size={12} className="is-spinning" />
+                      ) : (
+                        <RefreshCw size={12} />
+                      )}
+                      <span>
+                        {isSummarizingTimeline
+                          ? 'Đang cập nhật…'
+                          : (isMemberSummaryLockedToday ? 'Đã tạo hôm nay' : 'Tạo lại')}
+                      </span>
+                    </button>
+                  )}
                 </div>
 
                 {s.headline && (
@@ -399,7 +441,9 @@ export default function CoinTimelineSection({
                 )}
 
                 <div className="timeline-summary-meta">
-                  Xem tạm (không lưu DB) · {new Date(timelineSummary.generatedAt).toLocaleTimeString('vi-VN', {
+                  Cập nhật {new Date(timelineSummary.generatedAt).toLocaleString('vi-VN', {
+                    day: '2-digit',
+                    month: '2-digit',
                     hour: '2-digit',
                     minute: '2-digit',
                     hour12: false,

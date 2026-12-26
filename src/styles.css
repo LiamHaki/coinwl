@@ -265,6 +265,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   transition: color 0.15s ease;
 }
 .text-button:hover, .account-label { color: var(--accent-petrol); }
+.account-label.is-member { color: var(--accent-positive, #16a34a); }
+.account-label.is-suspended { color: var(--accent-negative, #dc2626); }
 .text-button:disabled { opacity: 0.46; cursor: not-allowed; }
 .account-menu { display: flex; align-items: center; gap: 14px; }
 .theme-toggle {

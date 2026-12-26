@@ -606,6 +606,65 @@ async function parseApiJsonOrThrow(response, label, timeoutMessage) {
   return payload;
 }
 
+export function isSameVietnamDay(isoA, isoB = new Date().toISOString()) {
+  const msA = typeof isoA === 'number' ? isoA : Date.parse(String(isoA || ''));
+  const msB = typeof isoB === 'number' ? isoB : Date.parse(String(isoB || ''));
+  if (!Number.isFinite(msA) || !Number.isFinite(msB)) return false;
+  const fmt = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  });
+  return fmt.format(new Date(msA)) === fmt.format(new Date(msB));
+}
+
+function isMissingSummaryTableError(error) {
+  if (!error) return false;
+  const code = String(error.code || '');
+  const msg = String(error.message || '');
+  return code === '42P01'
+    || code === 'PGRST205'
+    || /relation .*coin_ai_summaries.* does not exist|could not find the table .*coin_ai_summaries/i.test(msg);
+}
+
+export async function fetchSupabaseCoinSummary(symbol) {
+  const cleanSymbol = normalizeEventSymbol(symbol);
+  if (!cleanSymbol || !supabase) {
+    return { summary: null, tableMissing: false, error: null };
+  }
+
+  const { data, error } = await supabase
+    .from('coin_ai_summaries')
+    .select('symbol, summary, model, event_count, generated_at')
+    .eq('symbol', cleanSymbol)
+    .maybeSingle();
+
+  if (error) {
+    return {
+      summary: null,
+      tableMissing: isMissingSummaryTableError(error),
+      error,
+    };
+  }
+
+  if (!data || !data.summary) {
+    return { summary: null, tableMissing: false, error: null };
+  }
+
+  return {
+    summary: {
+      symbol: cleanSymbol,
+      summary: data.summary,
+      model: String(data.model || ''),
+      eventCount: Number(data.event_count || 0),
+      generatedAt: data.generated_at || '',
+    },
+    tableMissing: false,
+    error: null,
+  };
+}
+
 export async function syncCoinTimelineWithAI({
   coin,
   metadata,
@@ -615,7 +674,7 @@ export async function syncCoinTimelineWithAI({
   fetchImplementation = fetch,
 }) {
   if (!accessToken) {
-    throw new Error('Owner sign-in is required to sync project timelines.');
+    throw new Error('Sign in is required to update project timelines.');
   }
 
   const compactExisting = (Array.isArray(existingEvents) ? existingEvents : [])
@@ -650,8 +709,8 @@ export async function syncCoinTimelineWithAI({
 
   const payload = await parseApiJsonOrThrow(
     response,
-    'Timeline sync API',
-    'Server timeout (HTTP 504) — Sync AI took too long. Click Sync AI to retry.',
+    'Timeline update API',
+    'Server timeout (HTTP 504) — Update took too long. Click Update to retry.',
   );
 
   const rawList = Array.isArray(payload.rawEvents) ? payload.rawEvents : [];
@@ -666,6 +725,7 @@ export async function syncCoinTimelineWithAI({
     latestXTweetId: String(payload.latestXTweetId || '').trim(),
     model: payload.model || 'gemini-3.5-flash',
     generatedAt: payload.generatedAt || new Date().toISOString(),
+    savedOnServer: Boolean(payload.savedOnServer),
   };
 }
 
@@ -681,7 +741,7 @@ export async function summarizeCoinTimelineWithAI({
   fetchImplementation = fetch,
 }) {
   if (!accessToken) {
-    throw new Error('Owner sign-in is required to generate an AI summary.');
+    throw new Error('Sign in is required to generate a summary.');
   }
   const compactEvents = (Array.isArray(events) ? events : [])
     .filter((ev) => ev && ev.title)
@@ -717,7 +777,7 @@ export async function summarizeCoinTimelineWithAI({
   const payload = await parseApiJsonOrThrow(
     response,
     'Summary API',
-    'Server timeout (HTTP 504) — AI Summary phản hồi quá lâu. Bấm Tạo lại để thử lại.',
+    'Server timeout (HTTP 504) — Summary phản hồi quá lâu. Bấm Tạo lại để thử lại.',
   );
 
   return {
@@ -725,6 +785,7 @@ export async function summarizeCoinTimelineWithAI({
     model: payload.model || 'gemini-3.5-flash',
     generatedAt: payload.generatedAt || new Date().toISOString(),
     eventCount: Number(payload.eventCount || compactEvents.length),
+    saved: Boolean(payload.saved),
   };
 }
 

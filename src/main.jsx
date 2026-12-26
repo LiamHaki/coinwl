@@ -26,6 +26,7 @@ import {
   ThumbsDown,
   ThumbsUp,
   Trash2,
+  UserCheck,
   X,
   Zap,
 } from 'lucide-react';
@@ -997,7 +998,11 @@ function App() {
   const [customPriceError, setCustomPriceError] = useState(false);
   const [isRefreshingCustom, setIsRefreshingCustom] = useState(false);
   const [session, setSession] = useState(null);
-  const [isOwner, setIsOwner] = useState(false);
+  const [userProfile, setUserProfile] = useState(null);
+  const isOwner = Boolean(userProfile && userProfile.role === 'owner' && userProfile.status === 'active');
+  const isMember = Boolean(userProfile && userProfile.role === 'member' && userProfile.status === 'active');
+  const isSuspended = Boolean(session?.user && userProfile && userProfile.status === 'suspended');
+  const canUseAI = isOwner || isMember;
   const [search, setSearch] = useState('');
   const [sortBy, setSortBy] = useState('marketCap');
   const [sortDirection, setSortDirection] = useState('desc');
@@ -1232,15 +1237,36 @@ function App() {
     if (!supabase) return undefined;
 
     let active = true;
-    const checkOwner = async (user) => {
+    const loadUserProfile = async (user) => {
       if (!user) {
-        setIsOwner(false);
+        setUserProfile(null);
         return;
       }
 
-      const { data, error } = await supabase.rpc('is_watchlist_owner');
+      const { data, error } = await supabase.rpc('get_my_profile');
       if (!active) return;
-      setIsOwner(!error && data === true);
+
+      if (error) {
+        const code = String(error.code || '');
+        const msg = String(error.message || '');
+        const isMissingFn = code === '42883'
+          || code === 'PGRST202'
+          || /get_my_profile/i.test(msg);
+        if (isMissingFn) {
+          const fallback = await supabase.rpc('is_watchlist_owner');
+          if (!active) return;
+          setUserProfile(
+            !fallback.error && fallback.data === true
+              ? { id: user.id, role: 'owner', tier: 'pro', status: 'active' }
+              : null,
+          );
+          return;
+        }
+        setUserProfile(null);
+        return;
+      }
+
+      setUserProfile(data && typeof data === 'object' ? data : null);
     };
 
     supabase.auth.getSession().then(({ data, error }) => {
@@ -1250,12 +1276,12 @@ function App() {
       }
       if (!active) return;
       setSession(data.session);
-      checkOwner(data.session?.user);
+      loadUserProfile(data.session?.user);
     });
 
     const { data: authListener } = supabase.auth.onAuthStateChange((_event, currentSession) => {
       setSession(currentSession);
-      checkOwner(currentSession?.user);
+      loadUserProfile(currentSession?.user);
       if (currentSession) setModal('');
     });
 
@@ -1906,8 +1932,8 @@ function App() {
       setLoginError('Unable to sign out. Please try again.');
       return;
     }
-    setIsOwner(false);
-    showToast('Signed out of owner account.');
+    setUserProfile(null);
+    showToast('Signed out.');
   };
 
   const openAddModal = () => {
@@ -2402,9 +2428,17 @@ function App() {
           >
             {theme === 'light' ? <Moon size={17} /> : <Sun size={17} />}
           </button>
-          {isOwner ? (
+          {session?.user ? (
             <div className="account-menu">
-              <span className="account-label"><ShieldCheck size={15} /> Owner</span>
+              {isOwner ? (
+                <span className="account-label"><ShieldCheck size={15} /> Owner</span>
+              ) : isMember ? (
+                <span className="account-label is-member"><UserCheck size={15} /> Member</span>
+              ) : isSuspended ? (
+                <span className="account-label is-suspended">Suspended</span>
+              ) : (
+                <span className="account-label"><UserCheck size={15} /> Account</span>
+              )}
               <button className="text-button" type="button" onClick={handleLogout} title="Sign out">
                 <LogOut size={15} /><span>Sign out</span>
               </button>
@@ -2439,6 +2473,7 @@ function App() {
             formatPercent={formatPercent}
             getMarketUrl={getMarketUrl}
             isOwner={isOwner}
+            canUseAI={canUseAI}
             accessToken={session?.access_token || ''}
             coinVote={selectedCoin ? coinVotesByKey[getKijunSignalKey(selectedCoin)] || null : null}
             onVoteCoin={handleVoteCoin}
@@ -3249,9 +3284,9 @@ function App() {
       </main>
 
       {modal === 'login' && (
-        <Modal title="Owner sign in" eyebrow="OWNER ACCESS ONLY" onClose={() => setModal('')}>
+        <Modal title="Sign in" eyebrow="ACCOUNT ACCESS" onClose={() => setModal('')}>
           <form className="modal-form" onSubmit={handleLogin}>
-            <p className="modal-description">Sign in with the owner email and password created in Supabase. Viewers do not need to sign in.</p>
+            <p className="modal-description">Sign in with your account email and password. Guests can browse markets, timelines, and saved summaries without signing in.</p>
             <label className="field-label" htmlFor="login-email">Email</label>
             <input id="login-email" className="form-input" type="email" autoComplete="email" required value={loginEmail} onChange={(event) => setLoginEmail(event.target.value)} placeholder="you@example.com" />
             <label className="field-label" htmlFor="login-password">Password</label>
@@ -3261,7 +3296,7 @@ function App() {
               {isLoggingIn ? <LoaderCircle className="is-spinning" size={16} /> : <LogIn size={16} />}
               {isLoggingIn ? 'Signing in...' : 'Sign in'}
             </button>
-            <div className="security-note"><ShieldCheck size={15} /> Edit permissions are enforced at the database level.</div>
+            <div className="security-note"><ShieldCheck size={15} /> Permissions and AI limits are enforced at the database level.</div>
           </form>
         </Modal>
       )}

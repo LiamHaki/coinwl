@@ -13,6 +13,7 @@ import {
   parseGeminiSummaryResponse,
   parseRssOrAtomXml,
   pickMaxTweetId,
+  verifyAiAccess,
 } from './events.js';
 
 const NOW = Date.parse('2026-12-23T08:00:00.000Z');
@@ -477,4 +478,85 @@ test('callGeminiWithFallback falls back on 429/500-504 and TimeoutError, and ret
     }),
     (err) => err?.status === 504 && /timed out/i.test(err?.message || ''),
   );
+});
+
+test('verifyAiAccess allows owner, maps member quota/cooldown to 429, suspended to 403, and falls back pre-migration', async () => {
+  const baseArgs = {
+    accessToken: 'jwt-test',
+    supabaseUrl: 'https://demo.supabase.co',
+    supabaseAnonKey: 'anon-key',
+  };
+
+  // Owner allowed
+  const ownerRes = await verifyAiAccess({
+    ...baseArgs,
+    action: 'sync',
+    symbol: 'SOL',
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ allowed: true, role: 'owner' }),
+    }),
+  });
+  assert.equal(ownerRes.allowed, true);
+  assert.equal(ownerRes.role, 'owner');
+  assert.equal(ownerRes.legacyFallback, false);
+
+  // Member hitting quota/cooldown/summary limit -> 429
+  for (const code of ['DAILY_LIMIT', 'COIN_COOLDOWN', 'SUMMARY_DAILY_LIMIT']) {
+    const res = await verifyAiAccess({
+      ...baseArgs,
+      action: code === 'SUMMARY_DAILY_LIMIT' ? 'summarize' : 'sync',
+      symbol: 'SOL',
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({ allowed: false, code, message: `Blocked: ${code}` }),
+      }),
+    });
+    assert.equal(res.allowed, false);
+    assert.equal(res.status, 429);
+    assert.equal(res.code, code);
+  }
+
+  // Suspended -> 403
+  const suspendedRes = await verifyAiAccess({
+    ...baseArgs,
+    action: 'sync',
+    symbol: 'SOL',
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ allowed: false, code: 'SUSPENDED', message: 'Account suspended.' }),
+    }),
+  });
+  assert.equal(suspendedRes.allowed, false);
+  assert.equal(suspendedRes.status, 403);
+
+  // Missing check_ai_quota falls back to is_watchlist_owner
+  const calledUrls = [];
+  const fallbackRes = await verifyAiAccess({
+    ...baseArgs,
+    action: 'sync',
+    symbol: 'SOL',
+    fetchImpl: async (url) => {
+      calledUrls.push(url);
+      if (url.includes('check_ai_quota')) {
+        return {
+          ok: false,
+          status: 404,
+          json: async () => ({ code: 'PGRST202', message: 'Could not find the function public.check_ai_quota' }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => true,
+      };
+    },
+  });
+  assert.equal(fallbackRes.allowed, true);
+  assert.equal(fallbackRes.role, 'owner');
+  assert.equal(fallbackRes.legacyFallback, true);
+  assert.equal(calledUrls.length, 2);
 });

@@ -53,6 +53,7 @@ import TradingViewWidget from './TradingViewWidget';
 import {
   deleteSupabaseCoinEvent,
   fetchSupabaseCoinEvents,
+  fetchSupabaseCoinSummary,
   loadShowEventsPref,
   pruneOldSupabaseCoinEvents,
   saveShowEventsPref,
@@ -177,6 +178,7 @@ export default function CoinDetailPage({
   formatPercent,
   getMarketUrl,
   isOwner = false,
+  canUseAI = false,
   accessToken = '',
   marketCap = null,
   marketStats = null,
@@ -204,6 +206,7 @@ export default function CoinDetailPage({
   const [isLoadingEvents, setIsLoadingEvents] = useState(false);
   const [eventsError, setEventsError] = useState('');
   const [coinSources, setCoinSources] = useState(null);
+  const canUseAiFeatures = Boolean(isOwner || canUseAI);
   const [isSavingSources, setIsSavingSources] = useState(false);
   const [isSyncingAI, setIsSyncingAI] = useState(false);
   const [syncStatus, setSyncStatus] = useState(null);
@@ -466,9 +469,10 @@ export default function CoinDetailPage({
     setEventsError('');
 
     try {
-      const [sourcesRes, savedRes, liveRes] = await Promise.allSettled([
+      const [sourcesRes, savedRes, summaryRes, liveRes] = await Promise.allSettled([
         fetchCoinSources(coin.symbol),
         fetchSupabaseCoinEvents(coin.symbol),
+        fetchSupabaseCoinSummary(coin.symbol),
         fetchTreeNewsForCoin({
           symbol: coin.symbol,
           name: metadata?.name || coin.name || coin.symbol,
@@ -480,6 +484,9 @@ export default function CoinDetailPage({
 
       const loadedSources = sourcesRes.status === 'fulfilled' ? sourcesRes.value?.data : null;
       if (loadedSources) setCoinSources(loadedSources);
+
+      const loadedSummary = summaryRes.status === 'fulfilled' ? summaryRes.value?.summary : null;
+      setTimelineSummary(loadedSummary || null);
 
       const savedEvents = savedRes.status === 'fulfilled' && savedRes.value?.fromSupabase
         ? savedRes.value.events
@@ -555,7 +562,7 @@ export default function CoinDetailPage({
   }, [coin.symbol, effectiveCoinSources]);
 
   const handleSyncTimelineAI = useCallback(async () => {
-    if (!isOwner || isSyncingAI) return;
+    if (!canUseAiFeatures || isSyncingAI) return;
     setIsSyncingAI(true);
     setSyncStatus(null);
     setEventsError('');
@@ -577,69 +584,69 @@ export default function CoinDetailPage({
       const stats = result.stats || {};
       const statsText = `X: ${stats.x || 0} · Blog: ${stats.blog || 0} · Tree: ${stats.treeNews || 0}`;
 
-      if (Array.isArray(result.replacesExistingIds) && result.replacesExistingIds.length > 0) {
-        await Promise.allSettled(
-          result.replacesExistingIds.map((oldId) => deleteSupabaseCoinEvent(oldId)),
-        );
-      }
+      if (!result.savedOnServer && isOwner) {
+        if (Array.isArray(result.replacesExistingIds) && result.replacesExistingIds.length > 0) {
+          await Promise.allSettled(
+            result.replacesExistingIds.map((oldId) => deleteSupabaseCoinEvent(oldId)),
+          );
+        }
 
-      if (result.events.length > 0) {
-        const { error: upsertError } = await upsertSupabaseCoinEvents(coin.symbol, result.events, 'ai_sync');
-        if (upsertError) {
-          throw new Error(upsertError.message || 'Unable to save synced events to Supabase.');
+        if (result.events.length > 0) {
+          const { error: upsertError } = await upsertSupabaseCoinEvents(coin.symbol, result.events, 'ai_sync');
+          if (upsertError) {
+            throw new Error(upsertError.message || 'Unable to save updated events to Supabase.');
+          }
+        }
+
+        // Automatically prune saved timeline events older than 30 days on every Update
+        await pruneOldSupabaseCoinEvents(coin.symbol, 30);
+
+        const nextTweetId = pickMaxTweetId(
+          effectiveCoinSources?.extra_links?.last_x_tweet_id,
+          result.latestXTweetId,
+        );
+        const replacedSet = new Set(Array.isArray(result.replacesExistingIds) ? result.replacesExistingIds : []);
+        const remainingExistingCount = recentExisting.filter((ev) => !replacedSet.has(ev.id)).length;
+        const totalEventsAfterSync = result.events.length + remainingExistingCount;
+
+        const nextExtraLinks = { ...(effectiveCoinSources.extra_links || {}) };
+        if (nextTweetId) nextExtraLinks.last_x_tweet_id = nextTweetId;
+        if (totalEventsAfterSync > 0) {
+          delete nextExtraLinks.timeline_empty_note;
+        } else {
+          nextExtraLinks.timeline_empty_note = result.emptyNote
+            || 'Checked tracked sources — no notable product, tokenomics, or exchange updates found in the last 30 days.';
+        }
+
+        const { data: updatedSources, tableMissing } = await upsertCoinSources(coin.symbol, {
+          ...effectiveCoinSources,
+          extra_links: nextExtraLinks,
+          timeline_synced_at: result.generatedAt,
+        });
+        if (!tableMissing && updatedSources) {
+          setCoinSources(updatedSources);
         }
       }
 
-      // Automatically prune saved timeline events older than 30 days on every Sync AI
-      await pruneOldSupabaseCoinEvents(coin.symbol, 30);
-
-      const nextTweetId = pickMaxTweetId(
-        effectiveCoinSources?.extra_links?.last_x_tweet_id,
-        result.latestXTweetId,
-      );
-      const replacedSet = new Set(Array.isArray(result.replacesExistingIds) ? result.replacesExistingIds : []);
-      const remainingExistingCount = recentExisting.filter((ev) => !replacedSet.has(ev.id)).length;
-      const totalEventsAfterSync = result.events.length + remainingExistingCount;
-
-      const nextExtraLinks = { ...(effectiveCoinSources.extra_links || {}) };
-      if (nextTweetId) nextExtraLinks.last_x_tweet_id = nextTweetId;
-      if (totalEventsAfterSync > 0) {
-        delete nextExtraLinks.timeline_empty_note;
-      } else {
-        nextExtraLinks.timeline_empty_note = result.emptyNote
-          || 'Checked tracked sources — no notable product, tokenomics, or exchange updates found in the last 30 days.';
-      }
-
-      const { data: updatedSources, tableMissing } = await upsertCoinSources(coin.symbol, {
-        ...effectiveCoinSources,
-        extra_links: nextExtraLinks,
-        timeline_synced_at: result.generatedAt,
-      });
-      if (!tableMissing && updatedSources) {
-        setCoinSources(updatedSources);
-      }
-
       await loadTreeNews(true);
-      setTimelineSummary(null);
-      setSummaryError('');
 
       setSyncStatus({
         tone: 'info',
         message: result.events.length > 0
-          ? `Synced ${result.events.length} event${result.events.length === 1 ? '' : 's'} (${statsText})`
+          ? `Updated ${result.events.length} event${result.events.length === 1 ? '' : 's'} (${statsText})`
           : `No new key events (${statsText})`,
         warnings: result.warnings || [],
       });
     } catch (err) {
       setSyncStatus({
         tone: 'error',
-        message: err?.message || 'Unable to sync timeline with AI.',
+        message: err?.message || 'Unable to update timeline.',
         warnings: [],
       });
     } finally {
       setIsSyncingAI(false);
     }
-  }, [accessToken, coin, effectiveCoinSources, isOwner, isSyncingAI, loadTreeNews, metadata]);
+  }, [accessToken, canUseAiFeatures, coin, effectiveCoinSources, isOwner, isSyncingAI, loadTreeNews, metadata]);
 
   useEffect(() => {
     setEvents([]);
@@ -879,7 +886,7 @@ export default function CoinDetailPage({
   const kijunValue = Number.isFinite(kijunSignal?.kijunValue) ? kijunSignal.kijunValue : null;
 
   const handleSummarizeTimelineAI = useCallback(async () => {
-    if (!isOwner || isSummarizingTimeline) return;
+    if (!canUseAiFeatures || isSummarizingTimeline) return;
     setIsSummarizingTimeline(true);
     setSummaryError('');
     try {
@@ -974,7 +981,7 @@ export default function CoinDetailPage({
     currentPrice,
     effectiveCoinSources?.extra_links?.timeline_empty_note,
     events,
-    isOwner,
+    canUseAiFeatures,
     isSummarizingTimeline,
     kijunSignal,
     marketCap,
@@ -1918,6 +1925,7 @@ export default function CoinDetailPage({
           onRefreshEvents={() => loadTreeNews(true)}
           focusScrollNonce={focusScrollNonce}
           isOwner={isOwner}
+          canUseAI={canUseAiFeatures}
           coinSources={effectiveCoinSources}
           isSavingSources={isSavingSources}
           isSyncingAI={isSyncingAI}

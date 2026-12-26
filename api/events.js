@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 const PRIMARY_GEMINI_MODEL = 'gemini-3.5-flash';
 const FALLBACK_GEMINI_MODEL = 'gemini-3.5-flash-lite';
@@ -737,21 +739,147 @@ export async function callGeminiWithFallback({
   throw lastError || new Error('Unable to reach Gemini API.');
 }
 
-async function verifyOwnerToken(accessToken, supabaseUrl, supabaseAnonKey) {
-  if (!accessToken || !supabaseUrl || !supabaseAnonKey) return false;
-  const cleanUrl = supabaseUrl.replace(/\/+$/, '');
-  const response = await fetch(`${cleanUrl}/rest/v1/rpc/is_watchlist_owner`, {
+async function callSupabaseRpc(rpcName, params, accessToken, supabaseUrl, supabaseAnonKey, fetchImpl = fetch) {
+  const cleanUrl = String(supabaseUrl || '').replace(/\/+$/, '');
+  const response = await fetchImpl(`${cleanUrl}/rest/v1/rpc/${rpcName}`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       apikey: supabaseAnonKey,
       Authorization: `Bearer ${accessToken}`,
     },
-    body: '{}',
+    body: JSON.stringify(params || {}),
   });
-  if (!response.ok) return false;
-  const result = await response.json();
-  return result === true;
+
+  if (response.ok) {
+    let data = null;
+    try {
+      data = await response.json();
+    } catch {
+      data = null;
+    }
+    return { ok: true, status: response.status, data, errorText: '', missingFunction: false };
+  }
+
+  let errorText = '';
+  let errorCode = '';
+  try {
+    const errJson = await response.json();
+    errorCode = String(errJson?.code || '');
+    errorText = String(errJson?.message || errJson?.error || '').trim();
+  } catch {
+    try {
+      errorText = await response.text();
+    } catch {
+      errorText = '';
+    }
+  }
+
+  const missingFunction = errorCode === '42883'
+    || errorCode === 'PGRST202'
+    || new RegExp(`could not find the function.*${rpcName}|function .*${rpcName}.* does not exist`, 'i').test(errorText);
+
+  return {
+    ok: false,
+    status: response.status,
+    data: null,
+    errorText,
+    missingFunction,
+  };
+}
+
+async function verifyOwnerToken(accessToken, supabaseUrl, supabaseAnonKey, fetchImpl = fetch) {
+  if (!accessToken || !supabaseUrl || !supabaseAnonKey) return false;
+  const rpc = await callSupabaseRpc('is_watchlist_owner', {}, accessToken, supabaseUrl, supabaseAnonKey, fetchImpl);
+  return rpc.ok && rpc.data === true;
+}
+
+export async function verifyAiAccess({
+  action,
+  symbol,
+  accessToken,
+  supabaseUrl,
+  supabaseAnonKey,
+  fetchImpl = fetch,
+}) {
+  if (!accessToken || !supabaseUrl || !supabaseAnonKey) {
+    return {
+      allowed: false,
+      status: 401,
+      code: 'UNAUTHENTICATED',
+      error: 'Sign in is required to use AI features.',
+    };
+  }
+
+  const rpc = await callSupabaseRpc(
+    'check_ai_quota',
+    { p_action: action, p_symbol: symbol },
+    accessToken,
+    supabaseUrl,
+    supabaseAnonKey,
+    fetchImpl,
+  );
+
+  if (rpc.missingFunction) {
+    const isOwner = await verifyOwnerToken(accessToken, supabaseUrl, supabaseAnonKey, fetchImpl);
+    if (!isOwner) {
+      return {
+        allowed: false,
+        status: 403,
+        code: 'FORBIDDEN',
+        error: 'Only the owner account can use AI features until the user roles migration is applied.',
+      };
+    }
+    return { allowed: true, role: 'owner', legacyFallback: true };
+  }
+
+  if (!rpc.ok) {
+    if (rpc.status === 401) {
+      return {
+        allowed: false,
+        status: 401,
+        code: 'UNAUTHENTICATED',
+        error: 'Your session expired. Please sign in again.',
+      };
+    }
+    return {
+      allowed: false,
+      status: 502,
+      code: 'RPC_ERROR',
+      error: rpc.errorText || 'Unable to verify account permissions with Supabase.',
+    };
+  }
+
+  const result = rpc.data && typeof rpc.data === 'object' ? rpc.data : null;
+  if (!result) {
+    return {
+      allowed: false,
+      status: 502,
+      code: 'INVALID_RPC_RESPONSE',
+      error: 'Unexpected permission response from Supabase.',
+    };
+  }
+
+  if (result.allowed === true) {
+    return {
+      allowed: true,
+      role: String(result.role || 'member'),
+      legacyFallback: false,
+    };
+  }
+
+  const code = String(result.code || 'FORBIDDEN');
+  let status = 403;
+  if (code === 'UNAUTHENTICATED') status = 401;
+  else if (code === 'COIN_COOLDOWN' || code === 'DAILY_LIMIT' || code === 'SUMMARY_DAILY_LIMIT') status = 429;
+  else if (code === 'INVALID_ACTION') status = 400;
+
+  return {
+    allowed: false,
+    status,
+    code,
+    error: String(result.message || 'You do not have permission to run this AI action.'),
+  };
 }
 
 export function parseGeminiSummaryResponse(rawText) {
@@ -1068,17 +1196,7 @@ export default async function handler(req, res) {
   const authHeader = String(req.headers?.authorization || '');
   const accessToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
   if (!accessToken) {
-    return res.status(401).json({ error: 'Owner sign-in is required to sync project timelines.' });
-  }
-
-  try {
-    const isOwner = await verifyOwnerToken(accessToken, supabaseUrl, supabaseAnonKey);
-    if (!isOwner) {
-      return res.status(403).json({ error: 'Only the owner account can sync project timelines.' });
-    }
-  } catch (err) {
-    console.error('Owner verification failed:', err);
-    return res.status(502).json({ error: 'Unable to verify owner session with Supabase.' });
+    return res.status(401).json({ error: 'Sign in is required to use AI features.' });
   }
 
   let body;
@@ -1094,14 +1212,35 @@ export default async function handler(req, res) {
     return res.status(400).json({ error: 'Missing coin symbol.' });
   }
 
+  const action = body?.action === 'summarize' ? 'summarize' : 'sync';
+  let access;
+  try {
+    access = await verifyAiAccess({
+      action,
+      symbol,
+      accessToken,
+      supabaseUrl,
+      supabaseAnonKey,
+    });
+  } catch (err) {
+    console.error('AI access verification failed:', err);
+    return res.status(502).json({ error: 'Unable to verify account session with Supabase.' });
+  }
+  if (!access.allowed) {
+    return res.status(access.status || 403).json({
+      error: access.error,
+      code: access.code,
+    });
+  }
+
   const preferredModel = String(process.env.GEMINI_TIMELINE_MODEL || '').trim();
   const modelChain = [...new Set([
     preferredModel || PRIMARY_GEMINI_MODEL,
     FALLBACK_GEMINI_MODEL,
   ].filter(Boolean))];
 
-  // Lightweight in-memory Vietnamese full-brief preview (FA + Tokenomics + Wyckoff/Chart; zero SocialData calls, zero DB writes)
-  if (body?.action === 'summarize') {
+  // Vietnamese full-brief summary (persisted to public.coin_ai_summaries for everyone to read)
+  if (action === 'summarize') {
     const rawList = Array.isArray(body?.events) ? body.events.slice(0, 25) : [];
     const cleanEvents = rawList
       .filter((ev) => ev && typeof ev.title === 'string' && ev.title.trim())
@@ -1150,12 +1289,39 @@ export default async function handler(req, res) {
           error: 'Gemini không trả về JSON phân tích hợp lệ. Vui lòng thử lại.',
         });
       }
+
+      const generatedAt = new Date().toISOString();
+      let saved = false;
+      if (!access.legacyFallback) {
+        const saveRpc = await callSupabaseRpc(
+          'save_coin_ai_summary',
+          {
+            p_symbol: symbol,
+            p_summary: summary,
+            p_model: modelUsed,
+            p_event_count: cleanEvents.length,
+            p_generated_at: generatedAt,
+          },
+          accessToken,
+          supabaseUrl,
+          supabaseAnonKey,
+        );
+        if (!saveRpc.ok && !saveRpc.missingFunction) {
+          const isQuotaErr = /SUMMARY_DAILY_LIMIT|DAILY_LIMIT|COIN_COOLDOWN/i.test(saveRpc.errorText);
+          return res.status(isQuotaErr ? 429 : 502).json({
+            error: saveRpc.errorText || 'Không thể lưu bản Summary vào Supabase.',
+          });
+        }
+        saved = saveRpc.ok;
+      }
+
       return res.status(200).json({
         symbol,
         model: modelUsed,
-        generatedAt: new Date().toISOString(),
+        generatedAt,
         eventCount: cleanEvents.length,
         summary,
+        saved,
       });
     } catch (err) {
       console.error('Gemini summary failed:', err);
@@ -1259,6 +1425,37 @@ export default async function handler(req, res) {
   stats.totalRaw = deduped.length;
 
   if (!deduped.length) {
+    const generatedAt = new Date().toISOString();
+    const emptyNote = existingEvents.length
+      ? ''
+      : 'No recent posts or updates found across tracked sources in the last 30 days.';
+    let savedOnServer = false;
+    if (!access.legacyFallback) {
+      const saveRpc = await callSupabaseRpc(
+        'save_ai_sync_result',
+        {
+          p_symbol: symbol,
+          p_events: [],
+          p_replace_ids: [],
+          p_synced_at: generatedAt,
+          p_latest_x_tweet_id: latestXTweetId,
+          p_empty_note: emptyNote,
+          p_model: modelChain[0],
+          p_prune_days: 30,
+        },
+        accessToken,
+        supabaseUrl,
+        supabaseAnonKey,
+      );
+      if (!saveRpc.ok && !saveRpc.missingFunction) {
+        const isQuotaErr = /DAILY_LIMIT|COIN_COOLDOWN/i.test(saveRpc.errorText);
+        return res.status(isQuotaErr ? 429 : 502).json({
+          error: saveRpc.errorText || 'Unable to save timeline update to Supabase.',
+        });
+      }
+      savedOnServer = saveRpc.ok;
+    }
+
     return res.status(200).json({
       symbol,
       model: modelChain[0],
@@ -1267,11 +1464,10 @@ export default async function handler(req, res) {
       lookbackDays,
       latestXTweetId,
       replacesExistingIds: [],
-      emptyNote: existingEvents.length
-        ? ''
-        : 'No recent posts or updates found across tracked sources in the last 30 days.',
-      generatedAt: new Date().toISOString(),
+      emptyNote,
+      generatedAt,
       rawEvents: [],
+      savedOnServer,
     });
   }
 
@@ -1315,6 +1511,47 @@ export default async function handler(req, res) {
       ? (parsedResponse.emptyNote
         || 'Checked tracked sources — no notable product, tokenomics, or exchange updates found (mostly promotional or low-signal posts).')
       : '';
+    const generatedAt = new Date().toISOString();
+
+    let savedOnServer = false;
+    if (!access.legacyFallback) {
+      const dbEvents = rawEvents.map((ev) => ({
+        id: randomUUID(),
+        timestamp: Date.parse(ev.date) || Date.now(),
+        date_only: false,
+        title: ev.title,
+        content: ev.content || '',
+        url: ev.url || '',
+        type: ev.type || 'other',
+        sentiment: ev.sentiment || 'neutral',
+        source_channel: ev.sourceChannel || 'tree_news',
+        source_label: ev.sourceLabel || '',
+      }));
+
+      const saveRpc = await callSupabaseRpc(
+        'save_ai_sync_result',
+        {
+          p_symbol: symbol,
+          p_events: dbEvents,
+          p_replace_ids: replacesExistingIds,
+          p_synced_at: generatedAt,
+          p_latest_x_tweet_id: latestXTweetId,
+          p_empty_note: emptyNote,
+          p_model: modelUsed,
+          p_prune_days: 30,
+        },
+        accessToken,
+        supabaseUrl,
+        supabaseAnonKey,
+      );
+      if (!saveRpc.ok && !saveRpc.missingFunction) {
+        const isQuotaErr = /DAILY_LIMIT|COIN_COOLDOWN/i.test(saveRpc.errorText);
+        return res.status(isQuotaErr ? 429 : 502).json({
+          error: saveRpc.errorText || 'Unable to save timeline update to Supabase.',
+        });
+      }
+      savedOnServer = saveRpc.ok;
+    }
 
     return res.status(200).json({
       symbol,
@@ -1325,8 +1562,9 @@ export default async function handler(req, res) {
       latestXTweetId,
       replacesExistingIds,
       emptyNote,
-      generatedAt: new Date().toISOString(),
+      generatedAt,
       rawEvents,
+      savedOnServer,
     });
   } catch (err) {
     console.error('Gemini timeline sync failed:', err);
