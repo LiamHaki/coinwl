@@ -1382,6 +1382,7 @@ tr:hover .row-action, .row-action:focus-visible { opacity: 1; }
 
 .coin-chart-panel {
   padding: 24px 28px 20px;
+  overflow: visible;
 }
 .coin-chart-toolbar {
   display: flex;
@@ -1445,6 +1446,16 @@ tr:hover .row-action, .row-action:focus-visible { opacity: 1; }
 }
 .coin-chart-panel.is-fullscreen .chart-ohlc-strip {
   flex: 0 0 auto;
+}
+.coin-chart-panel.is-fullscreen .coin-chart-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  align-items: stretch;
+}
+.coin-chart-panel.is-fullscreen .chart-data-window {
+  position: static;
+  height: 100%;
+  max-height: 100%;
 }
 .coin-chart-panel.is-fullscreen .coin-chart-stage,
 .coin-chart-panel.is-fullscreen .tv-widget-stage {
@@ -1589,6 +1600,155 @@ tr:hover .row-action, .row-action:focus-visible { opacity: 1; }
 .ohlc-coinglass-link:hover {
   background: var(--bg-subtle-hover);
   border-color: var(--accent-petrol);
+}
+
+.coin-chart-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+}
+.coin-chart-body[hidden] {
+  display: none !important;
+}
+.coin-chart-body > .coin-chart-stage {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.chart-data-window-toggle.is-active {
+  background-color: var(--bg-subtle-hover);
+  border-color: var(--accent-petrol);
+  color: var(--accent-petrol);
+}
+.chart-data-window {
+  flex: 0 0 216px;
+  width: 216px;
+  position: sticky;
+  top: 16px;
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  border: 1px solid var(--border-hairline);
+  border-radius: 14px;
+  background-color: var(--bg-surface);
+  padding: 12px 12px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.chart-data-window-header {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+.chart-data-window-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.chart-data-window-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-ink);
+  letter-spacing: 0.01em;
+}
+.chart-data-window-badge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 9999px;
+  background-color: var(--bg-pill-track);
+  color: var(--text-muted);
+  border: 1px solid var(--border-hairline);
+}
+.chart-data-window-badge.is-live {
+  color: var(--accent-petrol);
+  border-color: color-mix(in srgb, var(--accent-petrol), transparent 55%);
+  background-color: color-mix(in srgb, var(--accent-petrol), transparent 88%);
+}
+.chart-data-window-time {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.chart-data-window-section {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.chart-data-window-section + .chart-data-window-section {
+  padding-top: 8px;
+  border-top: 1px solid var(--border-hairline);
+}
+.chart-data-window-section-title {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  margin-bottom: 2px;
+}
+.chart-data-window-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.chart-data-window-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.chart-data-window-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.chart-data-window-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  flex: 0 0 6px;
+}
+.chart-data-window-value {
+  color: var(--text-ink);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+.chart-data-window-value.is-pos {
+  color: var(--accent-forest);
+}
+.chart-data-window-value.is-neg {
+  color: var(--accent-crimson);
+}
+.chart-data-window-empty {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+@media (max-width: 1080px) {
+  .coin-chart-body {
+    flex-direction: column;
+  }
+  .chart-data-window {
+    position: static;
+    width: 100%;
+    flex: none;
+    max-height: none;
+  }
+  .chart-data-window-rows {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 16px;
+  }
 }
 
 .coin-chart-stage {
