@@ -277,12 +277,22 @@ export default async function handler(req, res) {
     coinglassUrl: `https://www.coinglass.com/pro/futures/LiquidationHeatMap?coin=${encodeURIComponent(base)}`,
   };
 
-  responseCache.set(cacheKey, { at: now, payload });
-  if (responseCache.size > 120) {
-    const oldestKey = responseCache.keys().next().value;
-    if (oldestKey) responseCache.delete(oldestKey);
-  }
+  const hasUsableData = Boolean(
+    payload.perpCandles.length
+    || payload.openInterest.length
+    || payload.fundingRates.length
+    || payload.orderbook,
+  );
 
-  res.setHeader('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=120');
+  if (hasUsableData) {
+    responseCache.set(cacheKey, { at: now, payload });
+    if (responseCache.size > 120) {
+      const oldestKey = responseCache.keys().next().value;
+      if (oldestKey) responseCache.delete(oldestKey);
+    }
+    res.setHeader('Cache-Control', 'public, s-maxage=60, stale-while-revalidate=120');
+  } else {
+    res.setHeader('Cache-Control', 'no-store');
+  }
   return res.status(200).json(payload);
 }

@@ -42,6 +42,11 @@ import {
   TIMEFRAME_OPTIONS,
 } from './marketCandles';
 import { fetchCoinMetadata } from './coinMetadata';
+import {
+  alignDerivativesSeriesToCandles,
+  fetchDerivativesWithFallback,
+  hasUsableDerivativesData,
+} from './derivativesClient';
 import { isStablecoinMarket } from './kijun';
 import {
   DEFAULT_INDICATORS,
@@ -815,16 +820,16 @@ export default function CoinDetailPage({
     if (!cleanSymbol) return null;
     const key = `${cleanSymbol}:${tf}`;
     const hit = derivativesCache.get(key);
-    if (hit && (Date.now() - hit.at) < DERIVATIVES_CACHE_TTL_MS) {
+    const ttl = hit?.usable ? DERIVATIVES_CACHE_TTL_MS : 10 * 1000;
+    if (hit && (Date.now() - hit.at) < ttl) {
       return hit.data;
     }
-    const res = await fetch(
-      `/api/derivatives?symbol=${encodeURIComponent(cleanSymbol)}&timeframe=${encodeURIComponent(tf)}`,
-    );
-    const contentType = res.headers.get('content-type') || '';
-    if (!res.ok || !contentType.includes('application/json')) return null;
-    const data = await res.json();
-    derivativesCache.set(key, { at: Date.now(), data });
+    const data = await fetchDerivativesWithFallback(cleanSymbol, tf);
+    derivativesCache.set(key, {
+      at: Date.now(),
+      data,
+      usable: hasUsableDerivativesData(data),
+    });
     return data;
   }, []);
 
@@ -947,8 +952,24 @@ export default function CoinDetailPage({
             : null,
         };
       }
-      if (ind.kind === 'openInterest') return { ind, data: derivativesData?.openInterest || [] };
-      if (ind.kind === 'fundingRate') return { ind, data: derivativesData?.fundingRates || [] };
+      if (ind.kind === 'openInterest') {
+        return {
+          ind,
+          data: alignDerivativesSeriesToCandles(derivativesData?.openInterest || [], candles, {
+            valueKey: 'oiUsd',
+            agg: 'last',
+          }),
+        };
+      }
+      if (ind.kind === 'fundingRate') {
+        return {
+          ind,
+          data: alignDerivativesSeriesToCandles(derivativesData?.fundingRates || [], candles, {
+            valueKey: 'rate',
+            agg: 'avg',
+          }),
+        };
+      }
       if (ind.kind === 'vsBtc') {
         return {
           ind,
